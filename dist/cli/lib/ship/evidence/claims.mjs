@@ -203,11 +203,13 @@ const span = (text) => codeSpan(clip(text.replace(/\s+/g, ' ').trim(), 160));
 function testLines(claim, data, compact) {
     const { stored, outcome } = data;
     if (!stored) {
-        const why = outcome
-            ? outcome.status === 'not-run'
+        const why = !outcome
+            ? 'ship has not recorded a red/green run for this PR'
+            : outcome.status === 'not-run'
                 ? `not run${outcome.reason ? ` (${outcome.reason})` : ''}`
-                : `this PR's evidence was recorded without per-test results`
-            : 'ship has not recorded a red/green run for this PR';
+                : outcome.status === 'inconclusive'
+                    ? `the red/green run was inconclusive: ${clip(outcome.detail, 200)}`
+                    : `this PR's evidence was recorded without per-test results`;
         return [`⚪ **Tests** · not checked by devkit: ${why}`];
     }
     const tests = stored.tests.map((test) => ({ ...test, path: stored.files[test.file] ?? '' }));

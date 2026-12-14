@@ -213,6 +213,20 @@ describe('refreshClaims', () => {
     expect(claimProblems(body, false)).toEqual([]);
   });
 
+  it('says a red/green run that was inconclusive was one, rather than blaming the record', () => {
+    const outcome = {
+      status: 'inconclusive',
+      reason: null,
+      detail: 'the tests did not finish within 300s',
+      headSha: HEAD,
+      baseSha: null,
+    } as const;
+    const body = refreshClaims(`${BODY}\n${renderEvidenceBlock(outcome, null)}\n`, HEAD);
+    expect(body).toContain(
+      '⚪ **Tests** · not checked by devkit: the red/green run was inconclusive: the tests did not finish within 300s',
+    );
+  });
+
   it('marks a run recorded at an earlier head', () => {
     expect(refreshClaims(shipped(), 'b'.repeat(40))).toContain(
       `run at \`${'a'.repeat(12)}\`, before the latest push`,
