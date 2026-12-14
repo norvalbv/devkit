@@ -3,7 +3,7 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
 import { codeSpan } from '../../baseline-status/regression/markdown.mjs';
-import { blockSpan, claimRegionBegin, claimRegionEnd, commentLine, readCommentJson, readEvidenceBlock, withoutClaimRegions, } from './block.mjs';
+import { blockSpan, claimRegionBegin, claimRegionEnd, commentLine, plain, readCommentJson, readEvidenceBlock, withoutClaimRegions, } from './block.mjs';
 import { inlineText, taggedStills } from './media.mjs';
 /** The lines a claim may carry under its heading, in the order the template lists them. */
 const LABELS = ['Code', 'Why', 'Tests', 'Shown', 'Not checked', 'Decide'];
@@ -208,7 +208,7 @@ function testLines(claim, data, compact) {
             : outcome.status === 'not-run'
                 ? `not run${outcome.reason ? ` (${outcome.reason})` : ''}`
                 : outcome.status === 'inconclusive'
-                    ? `the red/green run was inconclusive: ${clip(outcome.detail, 200)}`
+                    ? `the red/green run was inconclusive: ${clip(plain(outcome.detail), 200)}`
                     : `this PR's evidence was recorded without per-test results`;
         return [`⚪ **Tests** · not checked by devkit: ${why}`];
     }

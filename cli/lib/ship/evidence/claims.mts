@@ -12,6 +12,7 @@ import {
   claimRegionBegin,
   claimRegionEnd,
   commentLine,
+  plain,
   readCommentJson,
   readEvidenceBlock,
   withoutClaimRegions,
@@ -272,7 +273,7 @@ function testLines(claim: Claim, data: ClaimData, compact: boolean): string[] {
       : outcome.status === 'not-run'
         ? `not run${outcome.reason ? ` (${outcome.reason})` : ''}`
         : outcome.status === 'inconclusive'
-          ? `the red/green run was inconclusive: ${clip(outcome.detail, 200)}`
+          ? `the red/green run was inconclusive: ${clip(plain(outcome.detail), 200)}`
           : `this PR's evidence was recorded without per-test results`;
     return [`⚪ **Tests** · not checked by devkit: ${why}`];
   }
