@@ -10,7 +10,7 @@ import {
   sectionOf,
   withSection,
 } from './block.mts';
-import { refreshClaims } from './claims.mts';
+import { refreshClaims } from './claim-regions/regions.mts';
 
 const GH_TIMEOUT_MS = 60_000;
 /** Uploads of a few MB each can take a while on a slow link; this bounds one `--attach` call. */

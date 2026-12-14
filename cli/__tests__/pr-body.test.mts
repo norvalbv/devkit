@@ -194,7 +194,8 @@ describe('devkit pr-body', () => {
     expect(body()).toContain(
       '### C1 · The bar shows a tile\nTests: `a.test.ts`\n\n<!-- devkit:evidence:claim:C1:begin -->',
     );
-    expect(body()).toContain('⚪ **Tests** · not checked by devkit');
+    expect(body()).toContain('> ⚪ **Not checked by devkit** · red/green not run (docs-only)');
+    expect(body()).toMatch(/^<!-- devkit:evidence:summary:begin -->\n\| \| Claim \| Evidence \|/m);
   });
 
   it('refuses without writing when the PR cannot be read', () => {

@@ -509,9 +509,9 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
     expect(attachCalls).toBe(0);
     const c1 = body.slice(body.indexOf('### C1'), body.indexOf('<!-- devkit:evidence:begin -->'));
     expect(c1).toContain(
-      '> 📄 **Before / after** · `close` · 2 lines removed or added\n>\n> ```diff\n>  button "Close"\n> -  size: 32\n> +  size: 44\n> ```',
+      '> 📄 **Text before / after** · `close` · 2 lines removed or added\n>\n> <details><summary>Diff</summary>\n>\n> ```diff\n>  button "Close"\n> -  size: 32\n> +  size: 44\n> ```\n>\n> </details>',
     );
-    expect(c1).toContain('> 📄 **Before / after** · `roles` · only the head run wrote it');
+    expect(c1).toContain('> 📄 **Text before / after** · `roles` · only the head run wrote it');
   });
 
   it('never follows a symlink a run left in its artifacts dir', () => {

@@ -101,8 +101,15 @@ export const claimRegionBegin = (id: string): string =>
   `<!-- devkit:evidence:claim:${id}:begin -->`;
 export const claimRegionEnd = (id: string): string => `<!-- devkit:evidence:claim:${id}:end -->`;
 
-/** `body` without any claim's evidence region, byte for byte as the caller wrote it. */
-export const withoutClaimRegions = (body: string): string => body.replace(CLAIM_REGIONS, '');
+/** The claims-at-a-glance table above the first claim, and the blank lines devkit put below it. */
+const SUMMARY_REGION =
+  /<!-- devkit:evidence:summary:begin -->\r?\n[\s\S]*?\r?\n<!-- devkit:evidence:summary:end -->(?:\r?\n){0,2}/g;
+export const SUMMARY_BEGIN = '<!-- devkit:evidence:summary:begin -->';
+export const SUMMARY_END = '<!-- devkit:evidence:summary:end -->';
+
+/** `body` without devkit's claim regions or claims table, byte for byte as the caller wrote it. */
+export const withoutClaimRegions = (body: string): string =>
+  body.replace(CLAIM_REGIONS, '').replace(SUMMARY_REGION, '');
 
 /** Caller-authored text never carries evidence: a pasted block or claim region is dropped, a stray
  * marker defused. */
