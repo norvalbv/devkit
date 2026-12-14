@@ -274,9 +274,19 @@ devkit command.
   - Keep the `###` line to product language. Component, prop and file names go on `Code:`.
   - Give every claim at least one of `Tests:`, `Shown:` or `Not checked:`. For a change with
     nothing visible, write `Not checked: no visible change` and keep the `Tests:` line.
-  - `Tests:` names the tests that fail without the change; ship's red/green evidence shows them
-    failing on the base and passing on the head. `Shown:` names the `devkit machine run` step whose
-    `step(…, { claim: 'C1' })` tag puts `shows C1` beside its still in the QA capture.
+  - `Tests:` names the tests that fail without the change, as `` `<test file>` › "<full name or
+    title>" `` (or just `` `<test file>` `` for all of it). `Shown:` is the `devkit machine run`
+    step tagged `step(…, { claim: 'C1' })`.
+  - Ship checks the claims before any gate: a claim whose heading has a code span, that has no
+    `Tests:`, `Shown:` or `Not checked:` line, whose `Tests:` names no test, or whose number repeats
+    refuses the ship (exit 1, nothing recorded); fix the body and re-run the same command.
+    `devkit pr-body` checks them the same way. `"prClaims": { "require": true }` in
+    `guard.config.json` also refuses a body with no claims.
+  - Ship then writes a region under each claim (`<!-- devkit:evidence:claim:C1:begin -->`) with
+    only that claim's evidence: how its tests ran on red and green, with the base's failure message,
+    and the QA stills tagged with it. A test that passed on the base too is called out as not
+    showing the change. Don't write or edit those regions: every PR-body write rebuilds them, and
+    a pasted one is dropped.
   - `Why`, `What I need from you` and the claim headings come first because the gates read only
     the first ~2KB of the message. On a `--pr` follow-up the body is that commit's message, so
     update the claims with `devkit pr-body`.

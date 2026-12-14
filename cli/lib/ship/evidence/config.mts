@@ -33,21 +33,41 @@ const evidenceSchema = z.strictObject({
 
 export type EvidenceConfig = z.infer<typeof evidenceSchema>;
 
-const configSchema = z.looseObject({ evidence: evidenceSchema.optional() });
+/** `prClaims.require`: a PR body must state its changes as claims, or ship refuses it. */
+const claimsSchema = z.strictObject({ require: z.boolean().default(false) });
+export type ClaimsConfig = z.infer<typeof claimsSchema>;
 
-/** The validated `evidence` entry, or null when the repository has not configured one. */
-export function readEvidenceConfig(root: string): EvidenceConfig | null {
+const evidenceFile = z.looseObject({ evidence: evidenceSchema.optional() });
+const claimsFile = z.looseObject({ prClaims: claimsSchema.optional() });
+
+/** One key of guard.config.json, validated alone: a mistake in another key never fails this one. */
+function readConfig<T>(root: string, schema: z.ZodType<T>): T | null {
   const file = join(root, 'guard.config.json');
   if (!existsSync(file)) return null;
-  const parsed = configSchema.safeParse(
+  const parsed = schema.safeParse(
     parseJsonObject<object>(readFileSync(file, 'utf8'), 'guard.config.json'),
   );
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const where = issue?.path.length ? `.${issue.path.join('.')}` : '';
-    throw new Error(`guard.config.json${where}: ${issue?.message ?? 'invalid evidence entry'}`);
+    throw new Error(`guard.config.json${where}: ${issue?.message ?? 'invalid entry'}`);
   }
-  return parsed.data.evidence ?? null;
+  return parsed.data;
+}
+
+/** The validated `evidence` entry, or null when the repository has not configured one. */
+export function readEvidenceConfig(root: string): EvidenceConfig | null {
+  return readConfig(root, evidenceFile)?.evidence ?? null;
+}
+
+/** `prClaims`: claims are checked whenever a body has one, required only here. An unreadable config
+ * requires nothing and says why, leaving its refusal to the ship's own config gates. */
+export function readClaimsConfig(root: string): ClaimsConfig & { problem: string | null } {
+  try {
+    return { require: readConfig(root, claimsFile)?.prClaims?.require ?? false, problem: null };
+  } catch (error) {
+    return { require: false, problem: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** The argv with `{files}` spread into the test paths and `{report}` naming the report file. */

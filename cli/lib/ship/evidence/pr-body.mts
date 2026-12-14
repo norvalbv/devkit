@@ -2,7 +2,15 @@
 // so an edit re-reads after writing and, given a head, refuses once the PR head has moved past it.
 import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
-import { carryEvidenceBlock } from './block.mts';
+import {
+  carryEvidenceBlock,
+  details,
+  sectionBegin,
+  sectionEnd,
+  sectionOf,
+  withSection,
+} from './block.mts';
+import { refreshClaims } from './claims.mts';
 
 const GH_TIMEOUT_MS = 60_000;
 /** Uploads of a few MB each can take a while on a slow link; this bounds one `--attach` call. */
@@ -51,6 +59,31 @@ export function writeBodyAttaching(repo: string, pr: string, dir: string, files:
   }
 }
 
+/** GitHub refuses a body over 65,536 characters; the margin covers what a UTF-16 count misses. */
+export const BODY_LIMIT = 65_000;
+const NOTES = 'notes';
+const TRIMMED_NOTES = [
+  sectionBegin(NOTES),
+  ...details("💬 <b>Reviewer notes</b> · left out: the PR body reached GitHub's size limit", [
+    "Each ship's log still lists them.",
+  ]),
+  sectionEnd(NOTES),
+].join('\n');
+
+/** What a write puts on the PR: `body` with each claim's evidence region refreshed, made to fit
+ * GitHub's limit by leaving out the reviewer notes, then by shortening the claim regions. */
+export function finalBody(body: string, head: string | null): string {
+  const full = refreshClaims(body, head);
+  if (full.length <= BODY_LIMIT) return full;
+  const lean = sectionOf(NOTES, full) ? withSection(NOTES, full, TRIMMED_NOTES) : full;
+  if (lean.length <= BODY_LIMIT) return lean;
+  const compact = refreshClaims(lean, head, true);
+  if (compact.length <= BODY_LIMIT) return compact;
+  throw new Error(
+    `the PR body is ${compact.length} characters even with devkit's own sections shortened, over GitHub's 65,536 limit: shorten the description`,
+  );
+}
+
 /** Rewrite the body from a fresh read each attempt; `edit` returns null once the head has moved. */
 function rewriteBody(
   repo: string,
@@ -59,8 +92,9 @@ function rewriteBody(
 ): PublishResult {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const pull = readPull(repo, pr);
-    const next = edit(pull);
-    if (next === null) return 'head-moved';
+    const edited = edit(pull);
+    if (edited === null) return 'head-moved';
+    const next = finalBody(edited, pull.headRefOid);
     if (next === pull.body) return 'unchanged';
     writeBody(repo, pr, next);
     if (readPull(repo, pr).body.trimEnd() === next.trimEnd()) return 'written';

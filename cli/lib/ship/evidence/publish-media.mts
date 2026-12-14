@@ -28,7 +28,7 @@ import {
   uploadedMedia,
   withQaSection,
 } from './media.mts';
-import { readPull, writeBody, writeBodyAttaching } from './pr-body.mts';
+import { finalBody, readPull, writeBody, writeBodyAttaching } from './pr-body.mts';
 
 export interface MediaArgs {
   source: string;
@@ -197,13 +197,16 @@ function attachFresh(
   plan: MediaPlan,
 ): EvidenceEntry[] {
   const { repo, pr } = args;
-  writeFileSync(join(staging, 'body.md'), body);
+  writeFileSync(join(staging, 'body.md'), finalBody(body, args.head));
   writeBodyAttaching(repo, pr, staging, files);
   const after = readPull(repo, pr);
   const urls = uploadedMedia(after.body);
   const failed = plan.picks.filter((entry) => !urls.has(shortSha(entry)));
   const notes = [...plan.notes, ...failed.map(uploadFailed)];
-  const settled = withQaSection(after.body, renderQaSection({ picks: plan.picks, notes }, urls));
+  const settled = finalBody(
+    withQaSection(after.body, renderQaSection({ picks: plan.picks, notes }, urls)),
+    args.head,
+  );
   if (settled !== after.body) writeBody(repo, pr, settled);
   console.error(
     `evidence: QA capture attached${failed.length ? ` (${failed.length} upload(s) failed)` : ''}`,
@@ -264,7 +267,7 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
   const unsent = [...result.missing, ...fresh.map((entry) => entry.file)];
   if (options.picksOnly && plan.picks.length === 0) return result;
   if (fresh.length === 0) {
-    const body = withQaSection(current, renderQaSection(plan, refs));
+    const body = finalBody(withQaSection(current, renderQaSection(plan, refs)), args.head);
     if (body !== current) writeBody(args.repo, args.pr, body);
     recordUploads(dir, plan.picks, prUrl);
     return result;

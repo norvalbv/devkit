@@ -38,10 +38,17 @@ import {
   renderEvidenceBlock,
   replaceKeepingSections,
   verdictUnavailable,
+  withoutClaimRegions,
 } from './block.mts';
-import { type EvidenceConfig, expandCommand, readEvidenceConfig } from './config.mts';
+import { claimProblems, parseClaims, testsDataLine } from './claims.mts';
+import {
+  type EvidenceConfig,
+  expandCommand,
+  readClaimsConfig,
+  readEvidenceConfig,
+} from './config.mts';
 import { type EvidenceOutcome, inconclusive, notRun, outcomeFromRegression } from './outcome.mts';
-import { publishBody, type PublishResult, readPull } from './pr-body.mts';
+import { finalBody, publishBody, type PublishResult, readPull } from './pr-body.mts';
 import { publishMedia, withPrEvidenceLock } from './publish-media.mts';
 import { buildRedCommit, classifyChange, prBase, treeOf } from './red-ref.mts';
 import { reviewerNotes, upsertNotes } from './reviewer-notes.mts';
@@ -276,7 +283,10 @@ export async function publish(args: PublishArgs): Promise<Published | null> {
     outcome: produced.outcome,
     env,
   });
-  const block = renderEvidenceBlock(produced.outcome, produced.evidence, verdict);
+  // The tests each claim names are stored first, so its region can say how they ran.
+  const claims = parseClaims(withoutClaimRegions(pull.body));
+  const testsLine = testsDataLine(produced.evidence, head, claims);
+  const block = renderEvidenceBlock(produced.outcome, produced.evidence, verdict, testsLine);
   const write = () => publishBody(repo, pr, head, (body) => replaceKeepingSections(body, block));
   const result = withPrEvidenceLock(cwd, { repo, pr }, write, LOCK_WAIT_MS);
   const { status, reason, detail } = produced.outcome;
@@ -371,9 +381,27 @@ async function main(argv: string[]): Promise<void> {
   const { values } = parseArgs({ args: rest, options, strict: true });
   if (command === 'body') {
     const caller = readFileSync(0, 'utf8');
-    const current = values.pr ? readPull(required(values, 'repo'), values.pr).body : '';
+    const pull = values.pr ? readPull(required(values, 'repo'), values.pr) : null;
+    const current = pull?.body ?? '';
     const body = carryEvidenceBlock(caller, current);
-    process.stdout.write(withUiItem(body, current, uiEvidenceDetail(process.env)));
+    const next = withUiItem(body, current, uiEvidenceDetail(process.env));
+    process.stdout.write(finalBody(next, pull?.headRefOid ?? null));
+    return;
+  }
+  if (command === 'claims-check') {
+    const config = readClaimsConfig(values.cwd ?? process.cwd());
+    if (config.problem) console.error(`ship: claims are not required, since ${config.problem}`);
+    const problems = claimProblems(readFileSync(0, 'utf8'), config.require);
+    if (!problems.length) return;
+    console.error(
+      [
+        'ship: the PR body states its changes as claims, and some need fixing first:',
+        ...problems.map((problem) => `  - ${problem}`),
+        'Nothing was committed, pushed or recorded: fix the body and re-run the same command. The',
+        'claims template is in the using-devkit skill.',
+      ].join('\n'),
+    );
+    process.exitCode = 1;
     return;
   }
   if (command === 'ui-item') {
@@ -399,7 +427,7 @@ async function main(argv: string[]): Promise<void> {
   }
   if (command !== 'publish')
     throw new Error(
-      'usage: run.mts budget <dir> | publish … | publish-media … | notes … | body … | ui-item …',
+      'usage: run.mts budget <dir> | publish … | publish-media … | notes … | body … | claims-check … | ui-item …',
     );
   // The step's start, from the shell, so a fallback run after a killed one times the whole step.
   const started = Number(values.started) * 1000;

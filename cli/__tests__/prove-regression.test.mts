@@ -434,8 +434,14 @@ describe('devkit prove-regression', () => {
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     const { evidence, directory } = readEvidence(result.stdout);
-    expect(evidence.schema).toBe(4);
+    expect(evidence.schema).toBe(5);
     expect(evidence.status).toBe('captured');
+    const test = { file: 'ticket.test.mjs', name: 'ticket behavior returns the fixed value' };
+    expect(evidence.red.results).toEqual([
+      { ...test, status: 'failed', message: expect.stringContaining('expected broken') },
+    ]);
+    expect(evidence.green.results).toEqual([{ ...test, status: 'passed' }]);
+    expect([evidence.red.resultsOmitted, evidence.green.resultsOmitted]).toEqual([0, 0]);
     expect(evidence.red).toMatchObject({
       sha: fx.red,
       exitCode: 1,
@@ -718,6 +724,17 @@ describe('devkit prove-regression', () => {
       },
     ]);
     expect([...report.tests]).toEqual([[`<checkout>/a.test.mts\0fails at ${checkout}`, 'failed']]);
+    expect([report.results, report.resultsOmitted]).toEqual([
+      [
+        {
+          file: 'a.test.mts',
+          name: 'fails at <checkout>',
+          status: 'failed',
+          message: 'at <dependency-store>/vitest.js',
+        },
+      ],
+      0,
+    ]);
   });
 
   it("keeps a failure's describe titles and cuts its message where the stack trace starts", () => {

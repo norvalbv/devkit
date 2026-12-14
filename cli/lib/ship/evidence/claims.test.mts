@@ -1,0 +1,269 @@
+import { describe, expect, it } from 'vitest';
+import {
+  REGRESSION_EVIDENCE_SCHEMA,
+  type RegressionEvidence,
+  type RegressionOperandEvidence,
+  type RegressionTestResult,
+} from '../../baseline-status/regression/evidence.mts';
+import { callerText, renderEvidenceBlock, withSection } from './block.mts';
+import { claimProblems, parseClaims, refreshClaims, testsDataLine } from './claims.mts';
+import { BODY_LIMIT, finalBody } from './pr-body.mts';
+
+const HEAD = 'a'.repeat(40);
+const URL_A = 'https://github.com/user-attachments/assets/aaaa-1111';
+
+const BODY = `## Why
+The wizard is being rebuilt.
+
+## Changes
+### C1 · The top bar can show the shop logo as a rounded tile
+Code: \`Toolbar\` · \`shape="tile"\`
+Tests: \`src/toolbar.test.tsx\` › "renders the tile"
+Shown: QA step 2
+
+### C2 · The close button is easier to tap
+Code: \`Toolbar\` · \`largeClose\`
+Tests: \`src/toolbar.test.tsx\` › "grows the close target", \`src/new.test.tsx\`
+
+### C3 · The saving message moved into its own component
+Not checked: no visible change
+
+## Decisions to challenge
+- 44px rather than 24px, because phones.
+`;
+
+function operand(
+  results: RegressionTestResult[],
+  notLoaded: string[] = [],
+): RegressionOperandEvidence {
+  return {
+    requestedRef: 'x',
+    sha: 'x',
+    exitCode: 1,
+    signal: null,
+    spawnError: false,
+    stdoutFile: '',
+    stderrFile: '',
+    commandResultFile: '',
+    stdoutSha256: '',
+    stderrSha256: '',
+    commandResultSha256: '',
+    reportFile: null,
+    reportSha256: null,
+    reportError: null,
+    testCounts: null,
+    failures: [],
+    fileErrors: notLoaded.map((file) => ({
+      fullName: `<checkout>/${file}`,
+      message: 'Cannot find module',
+    })),
+    results,
+    resultsOmitted: 0,
+  };
+}
+
+function test(
+  file: string,
+  name: string,
+  status: RegressionTestResult['status'],
+  message?: string,
+): RegressionTestResult {
+  const result: RegressionTestResult = { file, name, status };
+  if (message) result.message = message;
+  return result;
+}
+
+const EVIDENCE: RegressionEvidence = {
+  schema: REGRESSION_EVIDENCE_SCHEMA,
+  status: 'captured',
+  createdAt: '',
+  reason: '',
+  command: { argv: [], callerPrefix: '', vitestReport: null },
+  dependency: { source: null, mutableStoreException: false },
+  cleanup: { redCloneRemoved: true, greenCloneRemoved: true },
+  callerBoundarySamples: { beforeSha256: '', afterSha256: '', matched: true },
+  red: operand(
+    [
+      test('src/toolbar.test.tsx', 'renders the tile', 'failed', 'expected "circle" to be "tile"'),
+      test('src/toolbar.test.tsx', 'grows the close target', 'failed', 'expected 32 to be 44'),
+      test('src/toolbar.test.tsx', 'keeps the title', 'passed'),
+    ],
+    ['src/new.test.tsx'],
+  ),
+  green: operand([
+    test('src/toolbar.test.tsx', 'renders the tile', 'passed'),
+    test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+    test('src/toolbar.test.tsx', 'keeps the title', 'passed'),
+    test('src/new.test.tsx', 'saves', 'passed'),
+  ]),
+};
+
+/** A PR body as ship leaves it: the caller's text, then the evidence block with the tests line. */
+function shipped(body = BODY, evidence: RegressionEvidence | null = EVIDENCE): string {
+  const tests = testsDataLine(evidence, HEAD, parseClaims(body));
+  const outcome = {
+    status: 'captured',
+    reason: null,
+    detail: 'ok',
+    headSha: HEAD,
+    baseSha: null,
+  } as const;
+  return `${body}\n${renderEvidenceBlock(outcome, null, undefined, tests)}\n`;
+}
+
+describe('parseClaims', () => {
+  it('reads each claim, its lines and the tests it names, stopping at the next heading', () => {
+    const claims = parseClaims(BODY);
+    expect(claims.map((claim) => [claim.id, claim.title])).toEqual([
+      ['C1', 'The top bar can show the shop logo as a rounded tile'],
+      ['C2', 'The close button is easier to tap'],
+      ['C3', 'The saving message moved into its own component'],
+    ]);
+    expect(claims[1].tests).toEqual([
+      { file: 'src/toolbar.test.tsx', name: 'grows the close target' },
+      { file: 'src/new.test.tsx', name: null },
+    ]);
+    expect(BODY.slice(0, claims[2].end).endsWith('Not checked: no visible change')).toBe(true);
+  });
+
+  it('ignores claim-like headings inside the evidence block', () => {
+    const body = `${BODY}\n<!-- devkit:evidence:begin -->\n### C9 · pasted\nTests: \`x\`\n<!-- devkit:evidence:end -->\n`;
+    expect(parseClaims(body).map((claim) => claim.id)).toEqual(['C1', 'C2', 'C3']);
+  });
+});
+
+describe('claimProblems', () => {
+  it('accepts the template and a body with no claims unless they are required', () => {
+    expect(claimProblems(BODY, true)).toEqual([]);
+    expect(claimProblems('Fixes the toolbar.', false)).toEqual([]);
+    expect(claimProblems('Fixes the toolbar.', true)[0]).toMatch(/^the PR body has no claims/);
+  });
+
+  it('names each claim that needs fixing and why', () => {
+    const body = [
+      '### C1 · `Toolbar` gains `shape`',
+      'Tests: the toolbar tests',
+      '',
+      '### C1 · Duplicate',
+      'Why: none',
+      '',
+      '### C2 ·',
+      'Not checked: nothing',
+    ].join('\n');
+    expect(claimProblems(body, false)).toEqual([
+      "C1's heading names code: keep it to what changed for a user or caller, and put code names on its Code: line",
+      'C1\'s Tests: line names no test: write `path/to/file.test.ts` › "test name"',
+      'C1 is used by two claims: number each claim once',
+      'C1 has no Tests:, Shown: or Not checked: line: say how it is shown, or what you did not check',
+      "C2's heading says nothing after its id",
+    ]);
+  });
+});
+
+describe('refreshClaims', () => {
+  it("puts each claim's own test evidence right under it, red message included", () => {
+    const body = refreshClaims(shipped(), HEAD);
+    const c1 = body.slice(body.indexOf('### C1'), body.indexOf('### C2'));
+    expect(c1).toContain('<!-- devkit:evidence:claim:C1:begin -->');
+    expect(c1).toContain('> ✅ **Tested** · 1 test fails on the base and passes on the head');
+    expect(c1).toContain('> - `renders the tile` · on the base: `expected "circle" to be "tile"`');
+    expect(c1).not.toContain('grows the close target');
+    const c2 = body.slice(body.indexOf('### C2'), body.indexOf('### C3'));
+    expect(c2).toContain(
+      '✅ **Tested** · 1 test fails on the base and passes on the head; 1 test is new and passes on the head (its file did not load on the base)',
+    );
+    expect(body.slice(body.indexOf('### C3'))).not.toContain('claim:C3:begin');
+  });
+
+  it('is idempotent and leaves every byte the caller wrote in place', () => {
+    const once = refreshClaims(shipped(), HEAD);
+    expect(refreshClaims(once, HEAD)).toBe(once);
+    expect(callerText(once)).toBe(callerText(shipped()));
+  });
+
+  it('says plainly when no red/green run was recorded, or a named test did not run', () => {
+    const none = refreshClaims(BODY, HEAD);
+    expect(none).toContain(
+      '⚪ **Tests** · not checked by devkit: ship has not recorded a red/green run for this PR',
+    );
+    const renamed = BODY.replace('"renders the tile"', '"renders a tile"');
+    const missing = refreshClaims(shipped(renamed), HEAD);
+    expect(missing).toContain(
+      "⚠️ **Tests** · no test in the recorded run matches this claim's Tests: line",
+    );
+    expect(missing).toContain(
+      '- no recorded test matches `src/toolbar.test.tsx` › `renders a tile`',
+    );
+  });
+
+  it('reads a body saved with CRLF line endings, and stays idempotent on it', () => {
+    const crlf = refreshClaims(shipped(), HEAD).replaceAll('\n', '\r\n');
+    const again = refreshClaims(crlf, HEAD);
+    expect(again.match(/claim:C1:begin/g)).toHaveLength(1);
+    expect(refreshClaims(again, HEAD)).toBe(again);
+    expect(callerText(crlf)).not.toContain('claim:C1');
+  });
+
+  it('reads tests listed as items under a bare Tests: line', () => {
+    const body =
+      '### C1 · The bar shows a tile\nTests:\n- `src/toolbar.test.tsx` › "renders the tile"\n';
+    expect(parseClaims(body)[0].tests).toEqual([
+      { file: 'src/toolbar.test.tsx', name: 'renders the tile' },
+    ]);
+    expect(claimProblems(body, false)).toEqual([]);
+  });
+
+  it('marks a run recorded at an earlier head', () => {
+    expect(refreshClaims(shipped(), 'b'.repeat(40))).toContain(
+      `run at \`${'a'.repeat(12)}\`, before the latest push`,
+    );
+  });
+
+  it('shows the QA stills a flow step tagged with the claim, and asks for a tag it lacks', () => {
+    const sha = '0123456789ab';
+    const qa = [
+      '<!-- devkit:evidence:qa:begin -->',
+      `**Step 2 · Choose the tile** · shows \`C1\` · sha \`${sha}\` · 10 KB`,
+      '',
+      `![logo step 2](${URL_A})`,
+      `<!-- devkit:evidence:qa:data [{"sha":"${sha}","flow":"logo","step":2,"title":"Choose the tile","claims":["C1"]}] -->`,
+      '<!-- devkit:evidence:qa:end -->',
+    ].join('\n');
+    const body = refreshClaims(withSection('qa', shipped(), qa), HEAD);
+    const c1 = body.slice(body.indexOf('### C1'), body.indexOf('### C2'));
+    expect(c1).toContain('> 📸 **Shown** · logo step 2: Choose the tile');
+    expect(c1).toContain(`> <img src="${URL_A}" width="360" alt="logo step 2">`);
+    const untagged = refreshClaims(shipped(), HEAD);
+    expect(untagged).toContain(
+      "⚠️ **Shown** · no uploaded QA still is tagged C1: pass `claim: 'C1'`",
+    );
+    const pending = refreshClaims(
+      withSection('qa', shipped(), qa.replace(URL_A, `./${sha}.png`)),
+      HEAD,
+    );
+    expect(pending).toContain('⏳ **Shown** · the QA still tagged C1 is still being uploaded');
+  });
+
+  it('drops a pasted claim region from caller text before ship writes it', () => {
+    const pasted = `${refreshClaims(shipped(), HEAD).split('<!-- devkit:evidence:begin -->')[0]}`;
+    expect(callerText(pasted)).not.toContain('devkit:evidence:claim');
+    expect(callerText(pasted).trimEnd()).toBe(BODY.trimEnd());
+  });
+});
+
+describe('finalBody', () => {
+  it('leaves out the reviewer notes, then shortens claim regions, to fit GitHub’s limit', () => {
+    const notes = [
+      '<!-- devkit:evidence:notes:begin -->',
+      'x'.repeat(BODY_LIMIT),
+      '<!-- devkit:evidence:notes:end -->',
+    ].join('\n');
+    const body = finalBody(withSection('notes', shipped(), notes), HEAD);
+    expect(body.length).toBeLessThanOrEqual(BODY_LIMIT);
+    expect(body).toContain(
+      "Reviewer notes</b> · left out: the PR body reached GitHub's size limit",
+    );
+    expect(body).toContain('<!-- devkit:evidence:claim:C1:begin -->');
+    expect(() => finalBody('y'.repeat(BODY_LIMIT + 1), HEAD)).toThrow(/over GitHub's 65,536 limit/);
+  });
+});
