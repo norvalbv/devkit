@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,11 +21,10 @@ import { evidenceDir } from '../lib/machine/manifest.mts';
 import { attachCapture } from '../lib/ship/evidence/attach.mts';
 import {
   publishMedia,
-  handOffRenders,
   publishRenders,
-  rendersHandoff,
   withPrEvidenceLock,
 } from '../lib/ship/evidence/publish-media.mts';
+import { handOffRenders, rendersHandoff } from '../lib/ship/evidence/renders/handoff.mts';
 
 const temps: string[] = [];
 const savedPath = process.env.PATH;
@@ -456,11 +456,39 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
     );
     writeFileSync(join(root, 'private.png'), Buffer.concat([PNG, Buffer.from('private')]));
     symlinkSync(join(root, 'private.png'), join(handoff, 'green', 'C1-leak.png'));
-    publishRenders({ repo: 'o/r', pr: '7', head, handoff });
-    expect(read().body).not.toContain('C1-leak');
+    // A directory others can write into is refused, and left for its owner to remove.
     chmodSync(handoff, 0o777);
     const said = publishRenders({ repo: 'o/r', pr: '7', head, handoff });
     expect(said[0]).toMatch(/is not this user's own private directory; nothing was uploaded$/);
+    expect(existsSync(handoff)).toBe(true);
+    chmodSync(handoff, 0o700);
+    publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    expect(read().body).not.toContain('C1-leak');
+    // The publisher removes its own handoff once done, under the lock its caller holds.
+    expect(existsSync(handoff)).toBe(false);
+  });
+
+  it('never reads a render past the size limit, so one huge file cannot stop the others', () => {
+    const { root, head, read, handoff } = rendered([['green', 'C1-tile.png', 'head pixels']]);
+    const huge = join(handoff, 'green', 'C1-huge.png');
+    writeFileSync(huge, PNG);
+    truncateSync(huge, 2 ** 31 + 1);
+    const said = publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    expect(said).toContain('`green/C1-huge.png`: not uploaded, over the 10 MB limit');
+    expect(read().attachCalls).toBe(1);
+    expect(read().body).toContain('not in the PR: over the 10 MB limit');
+    // A run's oversized render reaches the handoff by its size alone, its bytes never copied.
+    const evidence = join(root, 'evidence');
+    mkdirSync(join(evidence, 'artifacts', 'green'), { recursive: true });
+    writeFileSync(join(evidence, 'artifacts', 'green', 'C1-huge.png'), PNG);
+    truncateSync(join(evidence, 'artifacts', 'green', 'C1-huge.png'), 11 * 1024 * 1024);
+    const again = join(root, 'handoff-huge');
+    handOffRenders(evidence, again);
+    const copied = readFileSync(join(again, 'green', 'C1-huge.png'));
+    expect([copied.length, copied.subarray(0, 4).equals(PNG.subarray(0, 4))]).toEqual([
+      11 * 1024 * 1024,
+      false,
+    ]);
   });
 
   it('never follows a symlink a run left in its artifacts dir', () => {

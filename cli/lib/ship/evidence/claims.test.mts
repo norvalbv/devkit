@@ -310,6 +310,26 @@ describe('refreshClaims', () => {
     );
   });
 
+  it("marks a render from before a push, and keeps every side's status when compact", () => {
+    const pairs = [
+      {
+        name: 'C1-tile.png',
+        claim: 'C1',
+        before: null,
+        after: { sha: 'bbbbbbbbbbbb', bytes: 10, left: 'over the 10 MB limit' },
+      },
+    ];
+    const old = 'c'.repeat(40);
+    const body = withRendersSection(shipped(), renderRendersSection(pairs, new Map(), [], old));
+    expect(refreshClaims(body, HEAD)).toContain(
+      `> 🖼️ **Before / after** · \`tile\` · from \`${'c'.repeat(12)}\`, before the latest push`,
+    );
+    expect(refreshClaims(body, old)).toContain('> 🖼️ **Before / after** · `tile`\n');
+    expect(refreshClaims(body, old, true)).toContain(
+      '> 🖼️ **Before / after** · tile: before: no render from the base run, after: not in the PR: over the 10 MB limit',
+    );
+  });
+
   it('drops a pasted claim region from caller text before ship writes it', () => {
     const pasted = `${refreshClaims(shipped(), HEAD).split('<!-- devkit:evidence:begin -->')[0]}`;
     expect(callerText(pasted)).not.toContain('devkit:evidence:claim');

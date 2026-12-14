@@ -3,7 +3,7 @@
 // Ship's PR-body steps, run by publish-evidence.sh. `budget` sizes the bound, `publish` writes the
 // red/green block, `publish-media` the QA capture, `notes` advisories, `body` cleans caller text and
 // adds the UI task item, and `ui-item` adds that item to an open PR whose body this ship did not write.
-import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -49,13 +49,8 @@ import {
 } from './config.mts';
 import { type EvidenceOutcome, inconclusive, notRun, outcomeFromRegression } from './outcome.mts';
 import { finalBody, publishBody, type PublishResult, readPull } from './pr-body.mts';
-import {
-  handOffRenders,
-  publishMedia,
-  publishRenders,
-  rendersHandoff,
-  withPrEvidenceLock,
-} from './publish-media.mts';
+import { publishMedia, publishRenders, withPrEvidenceLock } from './publish-media.mts';
+import { handOffRenders, rendersHandoff } from './renders/handoff.mts';
 import { buildRedCommit, classifyChange, prBase, treeOf } from './red-ref.mts';
 import { reviewerNotes, upsertNotes } from './reviewer-notes.mts';
 import { withUiItem } from './ui-item.mts';
@@ -305,9 +300,12 @@ export async function publish(args: PublishArgs): Promise<Published | null> {
   );
   const { outcome, tests } = produced;
   // The renders step uploads these after the evidence dir is gone; it is not this step's to wait on.
-  if (produced.evidenceDir && result === 'written') {
+  const dir = produced.evidenceDir;
+  if (dir && result === 'written') {
+    // Under the PR lock the renders step reads it under, so a later capture never swaps it mid-read.
+    const handOff = () => handOffRenders(dir, rendersHandoff(cwd, repo, pr, head));
     try {
-      handOffRenders(produced.evidenceDir, rendersHandoff(cwd, repo, pr, head));
+      withPrEvidenceLock(cwd, { repo, pr }, handOff, LOCK_WAIT_MS);
     } catch (error) {
       console.error(`evidence: the claim renders were not handed off: ${errorMessage(error)}`);
     }
@@ -438,17 +436,9 @@ async function main(argv: string[]): Promise<void> {
       required(values, name),
     );
     const handoff = rendersHandoff(cwd, repo, pr, head);
-    try {
-      const said = withPrEvidenceLock(
-        cwd,
-        { repo, pr },
-        () => publishRenders({ repo, pr, head, handoff }),
-        LOCK_WAIT_MS,
-      );
-      for (const line of said) console.error(`evidence: renders: ${line}`);
-    } finally {
-      rmSync(handoff, { recursive: true, force: true });
-    }
+    const publishing = () => publishRenders({ repo, pr, head, handoff });
+    const said = withPrEvidenceLock(cwd, { repo, pr }, publishing, LOCK_WAIT_MS);
+    for (const line of said) console.error(`evidence: renders: ${line}`);
     return;
   }
   if (command === 'notes') {

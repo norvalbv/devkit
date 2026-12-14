@@ -394,30 +394,36 @@ const renderLabel = (pair: ShownRender): string =>
 function renderLines(claim: Claim, data: ClaimData, compact: boolean): string[] {
   const pairs = data.renders.filter((pair) => pair.claim === claim.id);
   if (!pairs.length) return [];
+  // A render a run at an earlier head wrote, still shown after a push made outside ship.
+  const stale = (pair: ShownRender) =>
+    data.head && pair.head && pair.head !== data.head
+      ? ` · from ${short(pair.head)}, before the latest push`
+      : '';
+  // Every side says what it is, compact or not: an image, none, left out (and why), or uploading.
+  const status = (side: ShownRender['before'], run: string) =>
+    !side
+      ? `no render from the ${run} run`
+      : side.left
+        ? `not in the PR: ${side.left}`
+        : 'still uploading';
   if (compact) {
+    const said = (side: ShownRender['before'], url: string | null, label: string, run: string) =>
+      url ? `[${label}](${url})` : `${label}: ${status(side, run)}`;
     const links = (pair: ShownRender) =>
-      [
-        pair.beforeUrl ? `[before](${pair.beforeUrl})` : '',
-        pair.afterUrl ? `[after](${pair.afterUrl})` : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
+      `${said(pair.before, pair.beforeUrl, 'before', 'base')}, ${said(pair.after, pair.afterUrl, 'after', 'head')}`;
     return [
-      `🖼️ **Before / after** · ${pairs.map((pair) => `${renderLabel(pair)}: ${links(pair)}`).join(' · ')}`,
+      `🖼️ **Before / after** · ${pairs.map((pair) => `${renderLabel(pair)}${stale(pair)}: ${links(pair)}`).join(' · ')}`,
     ];
   }
-  const cell = (side: ShownRender['before'], url: string | null, alt: string, run: string) => {
-    if (!side) return `no render from the ${run} run`;
-    if (url) return `<img src="${url}" width="320" alt="${alt}">`;
-    return side.left ? `not in the PR: ${side.left}` : 'still uploading';
-  };
+  const cell = (side: ShownRender['before'], url: string | null, alt: string, run: string) =>
+    url ? `<img src="${url}" width="320" alt="${alt}">` : status(side, run);
   const more = pairs.length - SHOWN_RENDERS;
   return [
     ...pairs
       .slice(0, SHOWN_RENDERS)
       .flatMap((pair, at) => [
         ...(at ? [''] : []),
-        `🖼️ **Before / after** · \`${renderLabel(pair)}\`${pair.before?.sha === pair.after?.sha ? ' · the same on the base and the head' : ''}`,
+        `🖼️ **Before / after** · \`${renderLabel(pair)}\`${pair.before?.sha === pair.after?.sha ? ' · the same on the base and the head' : ''}${stale(pair)}`,
         '',
         '| Before (base) | After (head) |',
         '| --- | --- |',

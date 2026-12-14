@@ -275,6 +275,8 @@ const renderSchema = z.strictObject({
   claim: claimIdSchema,
   before: sideSchema.nullable(),
   after: sideSchema.nullable(),
+  /** The PR head whose red/green run wrote it, so a later push can say it is from before. */
+  head: z.string().optional(),
 });
 /** One claim render: its before (red) and after (green) files, either absent when a run wrote none. */
 export type RenderPair = z.infer<typeof renderSchema>;
@@ -288,6 +290,7 @@ export function renderRendersSection(
   pairs: readonly RenderPair[],
   refs: ReadonlyMap<string, string>,
   notes: readonly string[],
+  head?: string,
 ): string {
   const sides = pairs.flatMap((pair) =>
     (['before', 'after'] as const).flatMap((side) => {
@@ -312,7 +315,7 @@ export function renderRendersSection(
       ...(notes.length ? [''] : []),
       "<sub>Written by the PR's own tests during ship's red (base) and green (head) runs: captured runs, not proof of causality.</sub>",
     ]),
-    commentLine(RENDERS_DATA_OPEN, pairs),
+    commentLine(RENDERS_DATA_OPEN, head ? pairs.map((pair) => ({ ...pair, head })) : pairs),
     sectionEnd(RENDERS),
   ].join('\n');
 }

@@ -1,13 +1,9 @@
 /** `devkit pr-evidence` — re-capture ship's regression evidence for a PR whose block is inconclusive. */
 import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { readPull } from '../../lib/ship/evidence/pr-body.mts';
-import {
-  publishRenders,
-  rendersHandoff,
-  withPrEvidenceLock,
-} from '../../lib/ship/evidence/publish-media.mts';
+import { publishRenders, withPrEvidenceLock } from '../../lib/ship/evidence/publish-media.mts';
+import { rendersHandoff } from '../../lib/ship/evidence/renders/handoff.mts';
 import { publish } from '../../lib/ship/evidence/run.mts';
 import { errorMessage } from '../../lib/ship/review/shared/common.mts';
 import { originRepo } from '../../lib/ship/ship-intent-codec.mts';
@@ -75,8 +71,6 @@ export default async function prEvidence(args: string[], start: string): Promise
       for (const line of said) console.error(`devkit pr-evidence: renders: ${line}`);
     } catch (error) {
       console.error(`devkit pr-evidence: the renders were not uploaded: ${errorMessage(error)}`);
-    } finally {
-      rmSync(handoff, { recursive: true, force: true });
     }
     return published?.publish === 'written' ? 0 : 1;
   } catch (error) {

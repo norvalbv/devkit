@@ -17,8 +17,8 @@ import { dirname, extname, join } from 'node:path';
 import { z } from 'zod';
 import { resolveGuardConfig } from '../../../../gate-engine/config.mts';
 import { uiPathReason } from '../../../../gate-engine/ui-evidence/check.mts';
-import { artifactsDir, isImageFile } from '../../baseline-status/regression/artifacts.mts';
-import { sha256 } from '../../fs-helpers.mts';
+import { isImageFile } from '../../baseline-status/regression/artifacts.mts';
+import { digest, sha256 } from '../../fs-helpers.mts';
 import { readMachineConfig } from '../../machine/config.mts';
 import { type EvidenceEntry, evidenceDir, readManifest } from '../../machine/manifest.mts';
 import { withProcessLock } from '../../../../gate-engine/judge/process/process-lock.mts';
@@ -40,6 +40,7 @@ import {
   withRendersSection,
 } from './media.mts';
 import { finalBody, readPull, writeBody, writeBodyAttaching } from './pr-body.mts';
+import { commonDir, ownDir, plainEntry, RENDER_CAP } from './renders/handoff.mts';
 
 export interface MediaArgs {
   source: string;
@@ -64,13 +65,6 @@ export interface PublishOptions {
 
 /** Ship's evidence step and `devkit machine attach` both rewrite a PR's body and uploads.json; one
  * lock per PR, in the repo's common git dir, serializes them. */
-/** The repository's own git dir, shared by its worktrees and private to the user who owns it. */
-const commonDir = (checkout: string): string =>
-  execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-    cwd: checkout,
-    encoding: 'utf8',
-  }).trim();
-
 export function withPrEvidenceLock<T>(
   checkout: string,
   target: Pick<MediaArgs, 'repo' | 'pr'>,
@@ -319,49 +313,6 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
 // slow upload can never push the regression step past its bound.
 
 const MAX_RENDER_FILES = 12;
-const RENDER_CAP = 10 * 1024 * 1024;
-
-/** Where the regression step leaves one PR head's renders for the renders step to upload. */
-export const rendersHandoff = (checkout: string, repo: string, pr: string, head: string): string =>
-  join(
-    commonDir(checkout),
-    'devkit',
-    'renders',
-    `${repo.replace('/', '--')}-${pr}-${head.slice(0, 12)}`,
-  );
-
-/** Whether `path` is a real file (or directory), never a symlink to one. */
-const plainEntry = (path: string, kind: 'file' | 'dir'): boolean => {
-  const stat = existsSync(path) ? lstatSync(path) : null;
-  return stat !== null && (kind === 'file' ? stat.isFile() : stat.isDirectory());
-};
-
-/** Whether `dir` is a real directory this user owns that no one else can write into: renders are
- * uploaded publicly, so a directory another user could plant files in is never read. */
-function ownDir(dir: string): boolean {
-  if (!plainEntry(dir, 'dir')) return false;
-  const stat = lstatSync(dir);
-  const uid = process.getuid?.();
-  return (uid === undefined || stat.uid === uid) && (stat.mode & 0o022) === 0;
-}
-
-/** Copy each run's claim-named images out of a capture's evidence dir, which ship deletes. A
- * symlink is never followed: only a file the run wrote itself can be uploaded. */
-export function handOffRenders(evidenceDir: string, handoff: string): number {
-  rmSync(handoff, { recursive: true, force: true });
-  let copied = 0;
-  for (const run of ['red', 'green']) {
-    const from = artifactsDir(evidenceDir, run);
-    if (!plainEntry(from, 'dir')) continue;
-    for (const name of readdirSync(from).sort()) {
-      if (!RENDER_FILE.test(name) || !plainEntry(join(from, name), 'file')) continue;
-      mkdirSync(join(handoff, run), { recursive: true, mode: 0o700 });
-      copyFileSync(join(from, name), join(handoff, run, name));
-      copied += 1;
-    }
-  }
-  return copied;
-}
 
 interface RenderFile {
   path: string;
@@ -380,11 +331,13 @@ function planRenders(handoff: string, claims: ReadonlySet<string>) {
     const path = join(handoff, run, name);
     if (!plainEntry(path, 'file')) return null;
     const bytes = lstatSync(path).size;
-    const sha = sha256(path).slice(0, 12);
-    const left = !isImageFile(path)
-      ? 'not an image file'
-      : bytes > RENDER_CAP
-        ? 'over the 10 MB limit'
+    // An oversized file is never read: it is named by its size, and never uploaded.
+    const over = bytes > RENDER_CAP;
+    const sha = (over ? digest(`${run}/${name}:${bytes}`) : sha256(path)).slice(0, 12);
+    const left = over
+      ? 'over the 10 MB limit'
+      : !isImageFile(path)
+        ? 'not an image file'
         : !files.has(sha) && files.size >= MAX_RENDER_FILES
           ? `over ${MAX_RENDER_FILES} files`
           : null;
@@ -427,10 +380,21 @@ export interface RenderArgs {
 
 /** Put the handed-off renders in the PR's renders section, uploading the files GitHub lacks in one
  * gh call; returns what happened, one line each. A failed upload is named, never retried here. */
-export function publishRenders({ repo, pr, head, handoff }: RenderArgs): string[] {
+export function publishRenders(args: RenderArgs): string[] {
+  const { handoff } = args;
   if (!existsSync(handoff)) return [];
   if (!ownDir(handoff))
     return [`${handoff} is not this user's own private directory; nothing was uploaded`];
+  // Removed by the publisher, under the PR lock its caller holds, so a caller that did not get the
+  // lock never touches the files another run is uploading.
+  try {
+    return uploadRenders(args);
+  } finally {
+    rmSync(handoff, { recursive: true, force: true });
+  }
+}
+
+function uploadRenders({ repo, pr, head, handoff }: RenderArgs): string[] {
   const pull = readPull(repo, pr);
   if (pull.headRefOid !== head) return ['the PR head moved; the renders were not uploaded'];
   const claims = new Set(parseClaims(withoutClaimRegions(pull.body)).map((claim) => claim.id));
@@ -446,7 +410,7 @@ export function publishRenders({ repo, pr, head, handoff }: RenderArgs): string[
       return { ...pair, before: mark(pair.before), after: mark(pair.after) };
     });
   const section = (refs: ReadonlyMap<string, string>, extra: string[] = [], shown = pairs) =>
-    renderRendersSection(shown, refs, [...notes, ...extra]);
+    renderRendersSection(shown, refs, [...notes, ...extra], head);
   if (!fresh.length || !ghCanAttach()) {
     const unsent = fresh.length
       ? ['the renders need gh 2.99 or newer (`gh pr edit --attach`)']
