@@ -28,7 +28,7 @@ import {
   uploadedMedia,
   withQaSection,
 } from './media.mts';
-import { readPull, writeBody, writeBodyAttaching } from './pr-body.mts';
+import { finalBody, readPull, writeBody, writeBodyAttaching } from './pr-body.mts';
 
 export interface MediaArgs {
   source: string;
@@ -191,6 +191,7 @@ const uploadFailed = (entry: EvidenceEntry): string => `\`${entry.file}\`: uploa
  * failed upload is named rather than left as a dead link. Returns the captures that failed. */
 function attachFresh(
   args: MediaArgs,
+  /** Already through finalBody, so the upload is the first thing that can fail here. */
   body: string,
   staging: string,
   files: string[],
@@ -203,7 +204,10 @@ function attachFresh(
   const urls = uploadedMedia(after.body);
   const failed = plan.picks.filter((entry) => !urls.has(shortSha(entry)));
   const notes = [...plan.notes, ...failed.map(uploadFailed)];
-  const settled = withQaSection(after.body, renderQaSection({ picks: plan.picks, notes }, urls));
+  const settled = finalBody(
+    withQaSection(after.body, renderQaSection({ picks: plan.picks, notes }, urls)),
+    args.head,
+  );
   if (settled !== after.body) writeBody(repo, pr, settled);
   console.error(
     `evidence: QA capture attached${failed.length ? ` (${failed.length} upload(s) failed)` : ''}`,
@@ -264,7 +268,7 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
   const unsent = [...result.missing, ...fresh.map((entry) => entry.file)];
   if (options.picksOnly && plan.picks.length === 0) return result;
   if (fresh.length === 0) {
-    const body = withQaSection(current, renderQaSection(plan, refs));
+    const body = finalBody(withQaSection(current, renderQaSection(plan, refs)), args.head);
     if (body !== current) writeBody(args.repo, args.pr, body);
     recordUploads(dir, plan.picks, prUrl);
     return result;
@@ -284,7 +288,8 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
     console.error(
       `evidence: attaching ${files.length} QA capture file(s): ${fresh.map((e) => e.file).join(', ')}`,
     );
-    const body = withQaSection(latest.body, renderQaSection(plan, refs));
+    // Fitted first: a body that cannot be written must not leave its captures recorded as sent.
+    const body = finalBody(withQaSection(latest.body, renderQaSection(plan, refs)), args.head);
     // Recorded before the upload, so a failed or interrupted one is never sent twice.
     recordUploads(dir, fresh, prUrl);
     const failed = attachFresh(args, body, staging, files, plan);

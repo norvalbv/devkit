@@ -148,6 +148,18 @@ function captured(root: string, tree: string, flow = 'click', passed = true, kee
 const args = (root: string, head: string, pr = '7') => ({ source: root, repo: 'o/r', pr, head });
 
 describe('ship attaches the QA capture to the PR', () => {
+  it('records nothing as sent when the body is too long to write, so a shorter one still uploads', () => {
+    const { root, head, read } = shipped();
+    captured(root, git(root, ['rev-parse', 'HEAD^{tree}']));
+    const state = z.string().parse(process.env.FAKE_GH_STATE);
+    writeFileSync(state, JSON.stringify({ ...read(), body: 'y'.repeat(70_000) }));
+    expect(() => publishMedia(args(root, head))).toThrow(/over GitHub's 65,536 limit/);
+    expect(existsSync(join(evidenceDir(root), 'uploads.json'))).toBe(false);
+    writeFileSync(state, JSON.stringify({ ...read(), body: 'caller text' }));
+    publishMedia(args(root, head));
+    expect(read().attachCalls).toBe(1);
+  });
+
   it('uploads the video and final screenshot in one gh call, inside the evidence block', () => {
     const { root, head, read } = shipped();
     captured(root, git(root, ['rev-parse', 'HEAD^{tree}']));

@@ -177,6 +177,26 @@ describe('devkit pr-body', () => {
     expect(edits()).toHaveLength(1);
   });
 
+  it('refuses claims that need fixing before any gh call, and writes a region under a good one', () => {
+    const { dir } = repo();
+    setBody(`old\n\n${BLOCK}\n`);
+    const bad = run(dir, ['7', '--body-file', '-'], '### C1 · `Toolbar` gains `shape`\nWhy: x\n');
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain("C1's heading names code");
+    expect(bad.stderr).toContain('C1 has no Tests:, Shown: or Not checked: line');
+    expect(edits()).toEqual([]);
+    const good = run(
+      dir,
+      ['7', '--body-file', '-'],
+      '### C1 · The bar shows a tile\nTests: `a.test.ts`\n',
+    );
+    expect(good.status, good.stderr).toBe(0);
+    expect(body()).toContain(
+      '### C1 · The bar shows a tile\nTests: `a.test.ts`\n\n<!-- devkit:evidence:claim:C1:begin -->',
+    );
+    expect(body()).toContain('⚪ **Tests** · not checked by devkit');
+  });
+
   it('refuses without writing when the PR cannot be read', () => {
     const { dir } = repo();
     setBody(`old\n\n${BLOCK}\n`);

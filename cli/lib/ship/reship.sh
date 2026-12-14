@@ -538,8 +538,8 @@ WT="${TMPDIR:-/tmp}/devkit-reship-${BR//\//-}-$$"
 # contract as new-ship so an inherited, open-but-idle background-task pipe cannot block re-ship
 # forever. Back-compat stdin remains commit-only under --pr; omitting both flags preserves PR text.
 . "$SCRIPT_DIR/read-stdin-body.sh"
-if [ "$BODY_SET" -eq 1 ]; then BODY="$BODY_FLAG"
-elif [ "$BODY_FILE_SET" -eq 1 ] && [ "$BODY_FILE_PREREAD_SET" -eq 1 ]; then BODY="$BODY_FILE_PREREAD" # the bytes the --resume banner sized
+if [ "$BODY_SET" -eq 1 ]; then BODY="$BODY_FLAG"; ship_check_body_claims
+elif [ "$BODY_FILE_SET" -eq 1 ] && [ "$BODY_FILE_PREREAD_SET" -eq 1 ]; then BODY="$BODY_FILE_PREREAD"; ship_check_body_claims # the bytes the --resume banner sized
 elif [ "$BODY_FILE_SET" -eq 1 ] && [ "$BODY_FILE_PREREAD_SET" -eq 2 ]; then
   echo "--body-file: $BODY_FILE_PREREAD_ERR: $BODY_FILE_FLAG" >&2; ship_exit_donating 1 # as the banner said; never re-read
 elif [ "$BODY_FILE_SET" -eq 1 ]; then
@@ -547,12 +547,12 @@ elif [ "$BODY_FILE_SET" -eq 1 ]; then
   # cat + sentinel, never $(<file): command substitution strips EVERY trailing newline, silently
   # altering a deliberately-authored body before it is recorded.
   BODY=$(cat -- "$BODY_FILE_FLAG" && printf x) || { echo "--body-file: unreadable: $BODY_FILE_FLAG" >&2; ship_exit_donating 1; }
-  BODY=${BODY%x}
-elif [ "$RESUME" -eq 1 ]; then BODY="$RESUME_BODY"
+  BODY=${BODY%x}; ship_check_body_claims
+elif [ "$RESUME" -eq 1 ]; then BODY="$RESUME_BODY"; ship_check_body_claims
   # Replaying recorded bytes: warn now, before any gate, if --body-file has since been edited.
   BODY_DRIFT_TAIL=$(node "$SHIP_INTENT" body-drift --root "$ROOT" --branch "$BR" --generation "$RESUME_GENERATION") || BODY_DRIFT_TAIL=
-elif [ -t 0 ]; then BODY=""
-else ship_read_stdin_body; fi
+elif [ -t 0 ]; then BODY=""; ship_check_body_claims
+else ship_read_stdin_body; ship_check_body_claims; fi
 # Match new-ship: the body is the only stdin read, so hand descendants /dev/null and make credential
 # prompts fail loudly instead of suspending a background process group via SIGTTIN.
 exec 0</dev/null

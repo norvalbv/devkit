@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -119,4 +119,27 @@ describe('ship stdin body timeout (sc-1340)', () => {
       expect(result.stderr).toContain('redirect stdin from /dev/null');
     });
   }
+});
+
+describe('ship_check_body_claims', () => {
+  const lib = fileURLToPath(new URL('.', import.meta.url));
+  const check = (env: Record<string, string>) =>
+    spawnSync(
+      'bash',
+      [
+        '-c',
+        'set -euo pipefail; ship_prequeue_active() { return 1; }; . "$SCRIPT_DIR/read-stdin-body.sh"; BODY_SET=0; BODY_FILE_SET=0; BODY=\'### C1 · `Toolbar` gains `shape`\nNot checked: none\'; ROOT=$(mktemp -d); ship_check_body_claims',
+      ],
+      { env: { ...process.env, SCRIPT_DIR: lib, ...env }, encoding: 'utf8' },
+    );
+
+  it('refuses a body whose claims need fixing, whichever path read it', () => {
+    const r = check({});
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("C1's heading names code");
+  });
+
+  it('leaves alone a reship body that will not replace the PR description', () => {
+    expect(check({ UPDATE_PR_BODY: '0' }).status).toBe(0);
+  });
 });

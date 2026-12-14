@@ -5,7 +5,8 @@ import { stripVTControlCharacters } from 'node:util';
 // Schema 1 described the superseded custom-reporter proof payload on the original PR branch.
 // Schema 2 overclaimed caller preservation beyond the two samples the portable command observes.
 // Schema 3 counted a red file that failed to load as red evidence.
-export const REGRESSION_EVIDENCE_SCHEMA = 4;
+// Schema 4 kept failures only, so a passing test could not be named per PR claim.
+export const REGRESSION_EVIDENCE_SCHEMA = 5;
 export const SKIPPED_ON_GREEN = 'every red-failing test was skipped on green';
 
 export interface RegressionTestCounts {
@@ -23,6 +24,20 @@ export interface RegressionFailureSummary {
   path?: string[];
 }
 
+/** One test as a run reported it: its repository-relative file, its full name, and its outcome
+ * (skips and todos read skipped); a failure carries its first message. */
+export interface RegressionTestResult {
+  file: string;
+  /** The report's full name with checkout roots scrubbed: the identity red and green match on. */
+  fullName: string;
+  /** That name bounded and scrubbed for display; two tests may share it. */
+  name: string;
+  /** Describe titles then the test's own title, when the report gave them. */
+  path?: string[];
+  status: 'passed' | 'failed' | 'skipped';
+  message?: string;
+}
+
 /** One test's outcome keyed by checkout-relative file and full name; skips and todos read skipped. */
 export type RegressionTestOutcomes = Map<string, 'passed' | 'failed' | 'skipped'>;
 
@@ -35,6 +50,9 @@ export interface RegressionReportSummary {
   failures: RegressionFailureSummary[];
   fileErrors: RegressionFailureSummary[];
   tests: RegressionTestOutcomes;
+  /** Every test the report ran, up to MAX_TEST_RESULTS, in report order. */
+  results: RegressionTestResult[];
+  resultsOmitted: number;
 }
 
 export interface RegressionOperandEvidence {
@@ -55,6 +73,9 @@ export interface RegressionOperandEvidence {
   testCounts: RegressionTestCounts | null;
   failures: RegressionFailureSummary[];
   fileErrors: RegressionFailureSummary[];
+  /** Each test's own outcome, so a PR claim can name the tests that show it (schema 5). */
+  results: RegressionTestResult[];
+  resultsOmitted: number;
 }
 
 export interface RegressionEvidence {
@@ -104,6 +125,9 @@ interface ParsedVitestReport {
 
 /** The most failures, and the most file errors, a report summary keeps per run. */
 export const MAX_FAILURES = 10;
+/** The most tests a run's summary names, the rest counted: well above a PR's own test files, so the
+ * PR body's smaller, claim-first selection is what decides which tests a claim can name. */
+export const MAX_TEST_RESULTS = 2000;
 const MAX_FAILURE_CHARS = 600;
 const MAX_FAILURE_NAME_CHARS = 240;
 /** A V8 stack frame: a line opening `at` that ends in its `:line:column` location. */
@@ -227,6 +251,34 @@ export function boundedText(
   return normalized.length > limit ? `${normalized.slice(0, limit - 1)}…` : normalized;
 }
 
+/** A report names files absolutely; inside a clone they read `<checkout>/<repository path>`. */
+const CHECKOUT_PREFIX = /^<checkout>\//;
+
+/** One assertion as a result: names and message bounded like a failure summary's. */
+function testResult(
+  file: string,
+  fullName: string,
+  assertion: ParsedVitestAssertion,
+  status: RegressionTestResult['status'],
+  bound: (text: string, limit: number) => string,
+): RegressionTestResult {
+  const result: RegressionTestResult = {
+    file,
+    fullName,
+    name: bound(assertion.fullName, MAX_FAILURE_NAME_CHARS) || '(unnamed test)',
+    status,
+  };
+  if (assertion.path)
+    result.path = assertion.path.map((title) => bound(title, MAX_FAILURE_NAME_CHARS));
+  const raw = assertion.failureMessages[0];
+  if (status === 'failed')
+    result.message = bound(
+      raw === undefined ? '(no failure message)' : withoutStack(raw),
+      MAX_FAILURE_CHARS,
+    );
+  return result;
+}
+
 /** A file that failed with no failed assertion: it did not load, or a hook threw before any test. */
 function fileError(file: ParsedVitestFile, root: string, dependencySource: string | null) {
   if (file.status !== 'failed' || file.assertionResults.some((a) => a.status === 'failed')) {
@@ -258,6 +310,8 @@ export function parseVitestRegressionReport(
   const failures: RegressionFailureSummary[] = [];
   const fileErrors: RegressionFailureSummary[] = [];
   const tests: RegressionTestOutcomes = new Map();
+  const results: RegressionTestResult[] = [];
+  const resultAt = new Map<string, number>();
   const assertionCounts: RegressionTestCounts = {
     total: 0,
     passed: 0,
@@ -269,12 +323,22 @@ export function parseVitestRegressionReport(
     const error = fileError(file, checkoutRoot, dependencySource);
     if (error) fileErrors.push(error);
     const fileKey = scrubRoots(file.name, checkoutRoot);
+    const relative = fileKey.replace(CHECKOUT_PREFIX, '');
     for (const assertion of file.assertionResults) {
       const { status } = assertion;
       const outcome = status === 'passed' || status === 'failed' ? status : 'skipped';
       const key = `${fileKey}\0${assertion.fullName}`;
       const prior = tests.get(key);
       if (!prior || OUTCOME_RANK[outcome] > OUTCOME_RANK[prior]) tests.set(key, outcome);
+      // Roots scrubbed, so red's and green's clones give one test one identity; never clipped.
+      const fullName = scrubRoots(assertion.fullName, checkoutRoot, dependencySource);
+      const result = testResult(relative, fullName, assertion, outcome, (text, limit) =>
+        boundedText(text, limit, checkoutRoot, dependencySource),
+      );
+      // A repeated name keeps its worst outcome here too, as `tests` does.
+      const at = resultAt.get(key);
+      if (at === undefined) resultAt.set(key, results.push(result) - 1);
+      else if (OUTCOME_RANK[outcome] > OUTCOME_RANK[results[at].status]) results[at] = result;
       assertionCounts.total += 1;
       if (assertion.status === 'passed') assertionCounts.passed += 1;
       else if (assertion.status === 'failed') assertionCounts.failed += 1;
@@ -316,6 +380,8 @@ export function parseVitestRegressionReport(
     failures: failures.slice(0, MAX_FAILURES),
     fileErrors: fileErrors.slice(0, MAX_FAILURES),
     tests,
+    results: results.slice(0, MAX_TEST_RESULTS),
+    resultsOmitted: Math.max(0, results.length - MAX_TEST_RESULTS),
   };
 }
 
@@ -386,92 +452,4 @@ export function concludeRegression(
 
 export function sha256(value: Uint8Array | string): string {
   return createHash('sha256').update(value).digest('hex');
-}
-
-function renderCounts(counts: RegressionTestCounts | null): string {
-  if (!counts) return 'not supplied';
-  return `${counts.total} total; ${counts.passed} passed; ${counts.failed} failed; ${counts.skipped} skipped; ${counts.todo} todo`;
-}
-
-function renderExit(operand: RegressionOperandEvidence): string {
-  return operand.signal ? `signal ${operand.signal}` : String(operand.exitCode);
-}
-
-/** A code span for any text: the fence outruns every backtick run; padding guards edges and ''. */
-export function codeSpan(text: string): string {
-  const longest = Math.max(0, ...(text.match(/`+/g)?.map((run) => run.length) ?? []));
-  const fence = '`'.repeat(longest + 1);
-  const pad = text === '' || /^`|`$/.test(text) ? ' ' : '';
-  return `${fence}${pad}${text}${pad}${fence}`;
-}
-
-export const inlineJson = (value: string): string =>
-  codeSpan(JSON.stringify(stripVTControlCharacters(value)));
-
-export function fencedJson(value: readonly string[]): string {
-  const json = JSON.stringify(value, null, 2);
-  const longest = Math.max(0, ...(json.match(/~+/g)?.map((run) => run.length) ?? []));
-  const fence = '~'.repeat(Math.max(3, longest + 1));
-  return `${fence}json\n${json}\n${fence}`;
-}
-
-function renderFailures(failures: RegressionFailureSummary[], none: string): string {
-  if (failures.length === 0) return `- ${none}`;
-  return failures
-    .map((item) => `- ${inlineJson(item.fullName)} — ${inlineJson(item.message)}`)
-    .join('\n');
-}
-
-function renderReport(operand: RegressionOperandEvidence, requestedPath: string | null): string {
-  if (!requestedPath) return 'not requested';
-  if (operand.reportError) return `warning: ${inlineJson(operand.reportError)}`;
-  return operand.reportFile && operand.reportSha256
-    ? `${inlineJson(operand.reportFile)} (SHA-256 \`${operand.reportSha256}\`)`
-    : 'warning: requested report has no retained artifact';
-}
-
-/** PR-ready view. The JSON and retained logs remain the complete local evidence. */
-export function renderRegressionEvidence(evidence: RegressionEvidence): string {
-  const icon = evidence.status === 'captured' ? '✅' : '❌';
-  return `# Regression evidence
-
-${icon} **${evidence.status.toUpperCase()}** — ${evidence.reason}
-
-## Exact experiment
-
-- Red: \`${evidence.red.sha}\` (requested ${inlineJson(evidence.red.requestedRef)})
-- Green: \`${evidence.green.sha}\` (requested ${inlineJson(evidence.green.requestedRef)})
-- Working directory within each clone: ${inlineJson(evidence.command.callerPrefix || '.')}
-- Caller source/Git boundary fingerprints matched: ${evidence.callerBoundarySamples.matched ? 'yes' : 'no'}
-
-Command argv (JSON):
-
-${fencedJson(evidence.command.argv)}
-
-## Results
-
-| Operand | Exit | Test counts | stdout SHA-256 | stderr SHA-256 | command-result SHA-256 |
-| --- | ---: | --- | --- | --- | --- |
-| Red | ${renderExit(evidence.red)} | ${renderCounts(evidence.red.testCounts)} | \`${evidence.red.stdoutSha256}\` | \`${evidence.red.stderrSha256}\` | \`${evidence.red.commandResultSha256}\` |
-| Green | ${renderExit(evidence.green)} | ${renderCounts(evidence.green.testCounts)} | \`${evidence.green.stdoutSha256}\` | \`${evidence.green.stderrSha256}\` | \`${evidence.green.commandResultSha256}\` |
-
-## Optional structured report
-
-- Requested path: ${evidence.command.vitestReport ? inlineJson(evidence.command.vitestReport) : 'not requested'}
-- Red: ${renderReport(evidence.red, evidence.command.vitestReport)}
-- Green: ${renderReport(evidence.green, evidence.command.vitestReport)}
-
-## Structured red failures
-
-${renderFailures(evidence.red.failures, 'No structured red failure details supplied.')}
-
-Red file-level errors (not counted as red evidence):
-
-${renderFailures(evidence.red.fileErrors, 'None.')}
-
-This is attributable execution evidence for the selected command, not automatic proof of causality
-or whole-suite health. Review the red failure against the ticket before publishing this Markdown.
-The complete stdout, stderr, optional Vitest reports, and authoritative JSON are retained beside it.
-${evidence.dependency.mutableStoreException ? 'A caller dependency store was shared and is outside the caller-byte immutability claim; its exact local path is retained only in evidence.json.' : evidence.dependency.source ? 'The caller dependency store was copied independently into each operand; caller dependency bytes were not linked.' : 'No caller dependency store was linked.'}
-`;
 }

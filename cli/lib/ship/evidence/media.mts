@@ -1,10 +1,14 @@
 /** The QA-capture section of the evidence block: what `devkit machine run` recorded, the apt part of
  * it uploaded to GitHub through `gh --attach`, and why anything else was left out. */
 import { type EvidenceEntry } from '../../machine/manifest.mts';
+import { z } from 'zod';
+import { claimIdSchema } from '../../machine/manifest.mts';
 import {
+  commentLine,
   counted,
   details,
   plain,
+  readCommentJson,
   sectionBegin,
   sectionEnd,
   sectionOf,
@@ -15,6 +19,20 @@ export const QA_BEGIN = sectionBegin('qa');
 export const QA_END = sectionEnd('qa');
 const ATTACHMENT = /https:\/\/github\.com\/user-attachments\/assets\/[A-Za-z0-9-]+/;
 const SHA_CELL = /· sha `([0-9a-f]{12})` ·/;
+/** The stills a flow step tagged with PR claims, so each claim's region can show its own. */
+const QA_DATA_OPEN = '<!-- devkit:evidence:qa:data ';
+const taggedSchema = z.array(
+  z.strictObject({
+    sha: z.string().regex(/^[0-9a-f]{12}$/),
+    flow: z.string(),
+    step: z.number().int().positive(),
+    title: z.string(),
+    claims: z.array(claimIdSchema).min(1),
+  }),
+);
+/** A still a flow step tagged with PR claims, with its uploaded URL, or null while its upload is
+ * still to come. */
+export type TaggedStill = z.infer<typeof taggedSchema>[number] & { url: string | null };
 
 const MB = 1024 * 1024;
 /** GitHub's free-plan video limit is 10 MB and its image limit 10 MB; the margin covers rounding. */
@@ -123,7 +141,7 @@ const shotName = (entry: EvidenceEntry): string => ownName(entry).replace(/\.png
 
 /** Flow-written text inside bold: no tag, no emphasis or code span of its own, nothing a reader of
  * this section takes for a sha cell. */
-const inline = (text: string): string => plain(text).replace(/[\\`*_[\]~]/g, '\\$&');
+export const inlineText = (text: string): string => plain(text).replace(/[\\`*_[\]~]/g, '\\$&');
 
 const claimTags = (claims: readonly string[]): string =>
   claims.length ? ` · shows ${claims.map((id) => `\`${id}\``).join(', ')}` : '';
@@ -132,9 +150,9 @@ const claimTags = (claims: readonly string[]): string =>
 function captureLabel(entry: EvidenceEntry): string {
   if (entry.kind === 'video') return '**Video**';
   const step = stepOf(entry);
-  if (!step) return `**Still · ${inline(shotName(entry))}**`;
+  if (!step) return `**Still · ${inlineText(shotName(entry))}**`;
   // An empty title would leave `**Step 1 · **`, which GitHub prints with its asterisks.
-  const title = inline(step.title);
+  const title = inlineText(step.title);
   return `**Step ${step.number}${title ? ` · ${title}` : ''}**${claimTags(step.claims)}`;
 }
 
@@ -167,6 +185,20 @@ export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, strin
     mediaLine(entry, refs.get(shortSha(entry)) ?? ''),
     '',
   ]);
+  const tagged = shown.flatMap((entry) => {
+    const step = stepOf(entry);
+    return step?.claims.length
+      ? [
+          {
+            sha: shortSha(entry),
+            flow: entry.flow,
+            step: step.number,
+            title: step.title,
+            claims: step.claims,
+          },
+        ]
+      : [];
+  });
   return [
     QA_BEGIN,
     ...details(qaSummary(shown), [
@@ -175,8 +207,16 @@ export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, strin
       ...(plan.notes.length ? [''] : []),
       "<sub>Recorded by `devkit machine run` on the agent's own machine: a captured run, not proof of causality.</sub>",
     ]),
+    ...(tagged.length ? [commentLine(QA_DATA_OPEN, tagged)] : []),
     QA_END,
   ].join('\n');
+}
+
+/** Every claim-tagged still the PR body's QA section holds, with its URL once GitHub has one. */
+export function taggedStills(body: string): TaggedStill[] {
+  const urls = uploadedMedia(body);
+  const tagged = readCommentJson(qaSectionOf(body), QA_DATA_OPEN, taggedSchema) ?? [];
+  return tagged.map((still) => ({ ...still, url: urls.get(still.sha) ?? null }));
 }
 
 /** The section's collapsed line: what it attached, or that it attached nothing (its notes say why). */

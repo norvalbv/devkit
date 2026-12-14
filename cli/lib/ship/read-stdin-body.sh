@@ -51,6 +51,18 @@ ship_read_stdin_body() {
   rm -f "$body_file"
 }
 
+# A body that states its changes as `### C1 · …` claims (or a repo's prClaims.require) is checked as
+# soon as it is read, before anything is recorded or gated; it prints why and fails the ship. Every
+# body path calls it: a reship body that will not replace the PR description (UPDATE_PR_BODY=0)
+# describes one commit and is skipped, and the pre-queue pass checks only a --body/--body-file body.
+ship_check_body_claims() {
+  [ "${UPDATE_PR_BODY:-1}" -eq 1 ] || return 0
+  if ship_prequeue_active && [ "$BODY_SET" -eq 0 ] && [ "$BODY_FILE_SET" -eq 0 ]; then return 0; fi
+  local run="$SCRIPT_DIR/evidence/run.mts"
+  [ -f "$run" ] || run="$SCRIPT_DIR/evidence/run.mjs"
+  printf '%s' "$BODY" | node "$run" claims-check --cwd "$ROOT"
+}
+
 # The --resume banner's body clause, naming the body that will SHIP (sc-3411): --body/--body-file
 # override the record, so sizing the record alone made an applied fix look like a stale replay.
 # Runs in the caller's shell (never $(...)) and sets SHIP_BODY_NOTE. A readable --body-file is read

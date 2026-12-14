@@ -8,14 +8,14 @@ import {
   concludeRegression,
   parseVitestRegressionReport,
   REGRESSION_EVIDENCE_SCHEMA,
-  renderRegressionEvidence,
   sha256,
   type RegressionEvidence,
-  type RegressionFailureSummary,
   type RegressionOperandEvidence,
+  type RegressionReportSummary,
   type RegressionTestCounts,
   type RegressionTestOutcomes,
 } from './evidence.mts';
+import { renderRegressionEvidence } from './markdown.mts';
 import {
   createRegressionClone,
   linkRegressionDependencies,
@@ -45,22 +45,19 @@ interface CommandResultPayload {
   spawnError: boolean;
 }
 
-interface OperandRun extends ManagedResult {
-  stdoutPath: string;
-  stderrPath: string;
+/** A run's report: its copied file and hash, or why it gave none, and the summary it parsed to. */
+type OperandReport = Omit<RegressionReportSummary, 'success' | 'counts' | 'tests'> & {
   reportFile: string | null;
   reportSha256: string | null;
   reportError: string | null;
   testCounts: RegressionTestCounts | null;
-  failures: RegressionFailureSummary[];
-  fileErrors: RegressionFailureSummary[];
   tests: RegressionTestOutcomes | null;
-}
+};
 
-type OperandReport = Pick<
-  OperandRun,
-  'reportFile' | 'reportSha256' | 'reportError' | 'testCounts' | 'failures' | 'fileErrors' | 'tests'
->;
+interface OperandRun extends ManagedResult, OperandReport {
+  stdoutPath: string;
+  stderrPath: string;
+}
 
 const NO_REPORT: OperandReport = {
   reportFile: null,
@@ -70,6 +67,8 @@ const NO_REPORT: OperandReport = {
   failures: [],
   fileErrors: [],
   tests: null,
+  results: [],
+  resultsOmitted: 0,
 };
 
 class InterruptedError extends Error {
@@ -243,15 +242,8 @@ function captureVitestReport(
     );
     if (exitCode === 0 && !parsed.success)
       throw new Error('Vitest report success is false despite command exiting 0');
-    return {
-      reportFile: outputName,
-      reportSha256,
-      reportError: null,
-      testCounts: parsed.counts,
-      failures: parsed.failures,
-      fileErrors: parsed.fileErrors,
-      tests: parsed.tests,
-    };
+    const { success: _success, counts: testCounts, ...summary } = parsed;
+    return { reportFile: outputName, reportSha256, reportError: null, testCounts, ...summary };
   } catch (error) {
     return {
       ...NO_REPORT,
@@ -328,6 +320,8 @@ function operandEvidence(
     testCounts: run.testCounts,
     failures: run.failures,
     fileErrors: run.fileErrors,
+    results: run.results,
+    resultsOmitted: run.resultsOmitted,
   };
 }
 

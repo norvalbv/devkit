@@ -543,6 +543,30 @@ describe('devkit ship evidence block', () => {
     expect(readFileSync(repo.state, 'utf8')).toContain('mine');
   }, 240_000);
 
+  it("writes each claim's own evidence under it, and refuses a malformed claim before any gate", () => {
+    const repo = shipRepo({ command: COMMAND, timeoutSeconds: 120 }, 'feat/claims');
+    write(repo.dir, { 'src/value.mjs': FIXED, 'src/value.test.mjs': VALUE_TEST });
+    const paths = [scriptPath, 'feat/claims', 'fix', 'src/value.mjs', 'src/value.test.mjs'];
+    const before = existsSync(repo.state) ? readFileSync(repo.state, 'utf8') : null;
+
+    const bad = bash(repo.dir, repo.env, paths, '### C1 · `value` returns fixed\nWhy: asked\n');
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain("C1's heading names code");
+    expect(bad.stderr).toContain('Nothing was committed, pushed or recorded');
+    expect(bad.stderr).not.toContain('Deterministic gates');
+    expect(existsSync(repo.state) ? readFileSync(repo.state, 'utf8') : null).toBe(before);
+
+    const body = '### C1 · The value reads fixed\nTests: `src/value.test.mjs` › "is fixed"\n';
+    const shipped = bash(repo.dir, repo.env, paths, body);
+    expect(shipped.status, shipped.stderr).toBe(0);
+    const pr = readFileSync(repo.state, 'utf8');
+    expect(pr).toContain(
+      'Tests: `src/value.test.mjs` › "is fixed"\n\n<!-- devkit:evidence:claim:C1:begin -->',
+    );
+    expect(pr).toContain('> ✅ **Tested** · 1 test fails on the base and passes on the head');
+    expect(pr).toContain('<!-- devkit:evidence:tests ');
+  }, 600_000);
+
   it('carries reviewer advisories into a Reviewer notes section that each re-ship adds to', () => {
     const repo = shipRepo(null, 'feat/notes', NOTE_HOOK);
     const sink = join(mkdtempSync(join(tmpdir(), 'notes-sink-')), 'gate-events.jsonl');

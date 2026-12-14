@@ -3,13 +3,12 @@
 import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import {
-  codeSpan,
-  fencedJson,
   MAX_FAILURES,
   type RegressionEvidence,
   type RegressionFailureSummary,
   type RegressionOperandEvidence,
 } from '../../baseline-status/regression/evidence.mts';
+import { codeSpan, fencedJson } from '../../baseline-status/regression/markdown.mts';
 import type { MergeVerdict } from '../merge-verdict/verdict.mts';
 import {
   EVIDENCE_ABSTENTIONS,
@@ -92,8 +91,29 @@ export function readCommentJson<T>(
 /** A zero-width space after the namespace keeps quoted marker text from ever parsing as a marker. */
 const defuse = (text: string): string => text.replace(MARKER, '<!-- devkit:evidence​:');
 
-/** Caller-authored text never carries evidence: a pasted block is dropped, a stray marker defused. */
-export const callerText = (body: string): string => defuse(body.replace(BLOCKS, ''));
+/** A claim's evidence region: devkit's lines under one `### C<n> · …` claim in the caller's text,
+ * with the blank lines devkit put above it. */
+// CRLF too: a body saved from GitHub's web editor has it, and a region left unmatched would be added
+// again under its claim on every write.
+const CLAIM_REGIONS =
+  /(?:\r?\n){0,2}<!-- devkit:evidence:claim:(C[1-9]\d{0,2}):begin -->\r?\n[\s\S]*?\r?\n<!-- devkit:evidence:claim:\1:end -->/g;
+export const claimRegionBegin = (id: string): string =>
+  `<!-- devkit:evidence:claim:${id}:begin -->`;
+export const claimRegionEnd = (id: string): string => `<!-- devkit:evidence:claim:${id}:end -->`;
+
+/** `body` without any claim's evidence region, byte for byte as the caller wrote it. */
+export const withoutClaimRegions = (body: string): string => body.replace(CLAIM_REGIONS, '');
+
+/** Caller-authored text never carries evidence: a pasted block or claim region is dropped, a stray
+ * marker defused. */
+export const callerText = (body: string): string =>
+  defuse(withoutClaimRegions(body.replace(BLOCKS, '')));
+
+/** Where the evidence block sits in `body`, or null when it has none. */
+export function blockSpan(body: string): { start: number; end: number } | null {
+  const match = BLOCK.exec(body);
+  return match ? { start: match.index, end: match.index + match[0].length } : null;
+}
 
 const clip = (text: string, limit: number): string =>
   text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
@@ -205,6 +225,8 @@ export function renderEvidenceBlock(
   outcome: EvidenceOutcome,
   evidence: RegressionEvidence | null,
   verdict?: PrintedVerdict,
+  /** A data line of its own, e.g. the per-test results a claim's region reads. */
+  extra?: string | null,
 ): string {
   const label = outcome.reason ? `${outcome.status} (${outcome.reason})` : outcome.status;
   const summary = `${STATUS_MARK[outcome.status]} <b>Regression evidence</b> · ${label}`;
@@ -226,6 +248,7 @@ export function renderEvidenceBlock(
     // A line opening with a comment is a raw HTML block, so the slot trails the verdict's markdown.
     `${verdict ? `${plain(verdict.line)} ` : ''}${VERDICT_SLOT}`,
     defuse(content),
+    ...(extra ? [extra] : []),
     commentLine(DATA_OPEN, record),
     EVIDENCE_END,
   ].join('\n');

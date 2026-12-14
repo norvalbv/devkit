@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { expandCommand, readEvidenceConfig } from './config.mts';
+import { expandCommand, readClaimsConfig, readEvidenceConfig } from './config.mts';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -22,6 +22,21 @@ describe('guard.config.json evidence', () => {
   it('reads an absent file or key as not configured', () => {
     expect(readEvidenceConfig(repoWith())).toBeNull();
     expect(readEvidenceConfig(repoWith(JSON.stringify({ sourceExtensions: ['ts'] })))).toBeNull();
+  });
+
+  it('reads evidence and prClaims each on its own, so a mistake in one never fails the other', () => {
+    const root = repoWith(
+      JSON.stringify({ evidence: { command: COMMAND }, prClaims: { require: 'yes' } }),
+    );
+    expect(readEvidenceConfig(root)?.command).toEqual(COMMAND);
+    expect(readClaimsConfig(root)).toMatchObject({
+      require: false,
+      problem: expect.stringContaining('prClaims'),
+    });
+    expect(readClaimsConfig(repoWith(JSON.stringify({ prClaims: { require: true } })))).toEqual({
+      require: true,
+      problem: null,
+    });
   });
 
   it('fills the support globs and the bound when they are omitted', () => {

@@ -13,6 +13,9 @@
   "//generated": "Generated paths and the command that regenerates each. When `devkit ship` cannot three-way merge one of these, it names the command instead of asking you to hand-merge a file whose correct content is derived. devkit only PRINTS the command, never runs it. devkit's own .devkit/skills-manifest.json and .devkit/agents-manifest.json are built in; an entry with the same glob overrides one. Globs are repo-relative; the first matching entry wins. Default: [].",
   "generated": [{ "glob": "src/generated/**", "command": "npm run codegen" }],
 
+  "//prClaims": "Opt-in requirement. A PR body that states its changes as `### C1 · <what changed>` claims (the template is in the using-devkit skill) is always checked by devkit ship and devkit pr-body before anything runs, and ship writes a region under each claim with that claim's own evidence. require: true also refuses a body with no claims. Default: absent = claims are checked only when the body has them.",
+  "prClaims": { "require": false },
+
   "//evidence": "Opt-in. After `devkit ship` opens or updates a PR whose diff adds or changes test files, it runs those files twice in disposable clones: red (the PR base plus only the PR's test and supportPaths files) and green (the PR head). It writes the outcome between <!-- devkit:evidence:begin --> and <!-- devkit:evidence:end --> in the PR body and says captured, never proved. `command` is an argv run without a shell; exactly one element must be \"{files}\" (the PR's test paths, which Vitest treats as filters) and \"{report}\" names the Vitest JSON report it must write. supportPaths are repository globs (*, **, ?) for fixtures the tests need on red. timeoutSeconds (default 120) bounds the runs; a timeout or failure never fails the ship, and the block then reads inconclusive. Ship uses this command, not testCommand. Default: absent = no block and no extra gh calls.",
   "evidence": {
     "command": [
