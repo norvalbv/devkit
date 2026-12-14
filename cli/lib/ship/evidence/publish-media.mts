@@ -317,6 +317,7 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
 // slow upload can never push the regression step past its bound.
 
 const MAX_RENDER_FILES = 12;
+const MAX_NOTES = 12;
 
 interface RenderFile {
   path: string;
@@ -397,7 +398,10 @@ function planRenders(handoff: string, claims: ReadonlySet<string>) {
     const after = side('green', name);
     if (before || after) pairs.push({ name, claim, before, after });
   }
-  return { pairs, texts, files: [...files.values()], notes };
+  // One note per file, so a run that writes hundreds cannot push the PR body past its limit.
+  const more = notes.length - MAX_NOTES;
+  const said = more > 0 ? [...notes.slice(0, MAX_NOTES), `${more} more files not shown`] : notes;
+  return { pairs, texts, files: [...files.values()], notes: said };
 }
 
 export interface RenderArgs {

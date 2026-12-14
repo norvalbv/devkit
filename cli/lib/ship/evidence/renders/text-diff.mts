@@ -87,14 +87,15 @@ export function textDiff(before: string | null, after: string | null): TextDiff 
     )
       close[line] = true;
   const near = (at: number) => close[at] === true;
-  // A run of unchanged lines away from any change is one ` …`, at the start as anywhere else.
+  // A run of unchanged lines away from any change is one skip mark (null until written as ` …`), at
+  // the start as anywhere else, so a text line that reads `…` is never taken for one.
   const kept = changed.length
-    ? lines.flatMap((line, at) => (near(at) ? [line] : at === 0 || near(at - 1) ? [' …'] : []))
+    ? lines.flatMap((line, at) => (near(at) ? [line] : at === 0 || near(at - 1) ? [null] : []))
     : [];
-  // The lines a cut hides, its ` …` skip marks not counted as lines.
-  const hidden = kept.slice(MAX_DIFF_LINES).filter((line) => line !== ' …').length;
+  const hidden = kept.slice(MAX_DIFF_LINES).filter((line) => line !== null).length;
+  const marked = (part: (string | null)[]) => part.map((line) => line ?? ' …');
   const shown = hidden
-    ? [...kept.slice(0, MAX_DIFF_LINES), ` … ${hidden} more line${hidden === 1 ? '' : 's'}`]
-    : kept;
+    ? [...marked(kept.slice(0, MAX_DIFF_LINES)), ` … ${hidden} more line${hidden === 1 ? '' : 's'}`]
+    : marked(kept);
   return { changes: changed.length, diff: shown };
 }

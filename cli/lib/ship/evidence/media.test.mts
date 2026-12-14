@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { EvidenceEntry } from '../../machine/manifest.mts';
 import { EVIDENCE_BEGIN, EVIDENCE_END, replaceKeepingSections } from './block.mts';
 import {
+  inlineText,
   type MediaPlan,
   planMedia,
   QA_BEGIN,
@@ -444,9 +445,16 @@ describe('textRender', () => {
     expect(diff).toHaveLength(41);
     expect(diff.at(-1)).toBe(' … 20 more lines');
     // Twenty one-line changes, each with its context: the ` …` marks between them are not lines.
-    const base = lines(200);
+    // A hidden context line that reads `…` is a line all the same, not a skip mark.
+    const base = lines(200).replace('line 197\n', '…\n');
     const head = base.replace(/^line (\d*5)$/gm, 'LINE $1');
     expect(textRender('C2-x.txt', 'C2', base, head).diff.at(-1)).toBe(' … 86 more lines');
+  });
+});
+
+describe('inlineText', () => {
+  it('never leaves an @mention live, so flow-written text notifies no one', () => {
+    expect(inlineText('ask @someone')).toBe('ask @\u200bsomeone');
   });
 });
 

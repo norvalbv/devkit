@@ -535,7 +535,8 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
     const green = join(root, 'evidence', 'artifacts', 'green');
     mkdirSync(green, { recursive: true });
     const long = `C1-${'x'.repeat(81)}.txt`;
-    for (const name of [long, 'C1-Tile.PNG']) writeFileSync(join(green, name), 'never read');
+    for (const name of [long, 'C1-Tile.PNG', 'C1-@someone.PNG'])
+      writeFileSync(join(green, name), 'never read');
     const near = join(root, 'handoff-near');
     expect(handOffRenders(join(root, 'evidence'), near)).toBe(0);
     expect(readFileSync(join(near, 'green', long), 'utf8')).toBe('');
@@ -543,5 +544,12 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
     const { body } = read();
     expect(body).toContain(`- C1-Tile.PNG: not shown, a claim render is named \`C<n>-`);
     expect(body).toContain(`- ${long}: not shown`);
+    expect(body).toContain('- C1-@\u200bsomeone.PNG: not shown');
+    // Past twelve such notes, the rest are counted, not listed.
+    for (let n = 0; n < 13; n++) writeFileSync(join(green, `C2-n${n}.PNG`), 'never read');
+    const many = join(root, 'handoff-many');
+    handOffRenders(join(root, 'evidence'), many);
+    publishRenders({ repo: 'o/r', pr: '7', head, handoff: many });
+    expect(read().body).toContain('- 4 more files not shown');
   });
 });

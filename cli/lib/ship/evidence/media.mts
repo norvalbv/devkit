@@ -141,8 +141,11 @@ function stepOf(entry: EvidenceEntry): EvidenceEntry['step'] {
 const shotName = (entry: EvidenceEntry): string => ownName(entry).replace(/\.png$/, '');
 
 /** Flow-written text inside bold: no tag, no emphasis or code span of its own, nothing a reader of
- * this section takes for a sha cell. */
-export const inlineText = (text: string): string => plain(text).replace(/[\\`*_[\]~]/g, '\\$&');
+ * this section takes for a sha cell, and no live @mention (a zero-width space follows each @). */
+export const inlineText = (text: string): string =>
+  plain(text)
+    .replace(/[\\`*_[\]~]/g, '\\$&')
+    .replaceAll('@', '@\u200b');
 
 const claimTags = (claims: readonly string[]): string =>
   claims.length ? ` · shows ${claims.map((id) => `\`${id}\``).join(', ')}` : '';
