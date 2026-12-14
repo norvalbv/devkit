@@ -529,4 +529,19 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
     publishRenders({ repo: 'o/r', pr: '7', head, handoff: again });
     expect(read().body).not.toContain('C1-leak');
   });
+
+  it('names a render file neither pattern takes, rather than dropping it unseen', () => {
+    const { root, head, read } = rendered([['green', 'C1-tile.png', 'head pixels']]);
+    const green = join(root, 'evidence', 'artifacts', 'green');
+    mkdirSync(green, { recursive: true });
+    const long = `C1-${'x'.repeat(81)}.txt`;
+    for (const name of [long, 'C1-Tile.PNG']) writeFileSync(join(green, name), 'never read');
+    const near = join(root, 'handoff-near');
+    expect(handOffRenders(join(root, 'evidence'), near)).toBe(0);
+    expect(readFileSync(join(near, 'green', long), 'utf8')).toBe('');
+    publishRenders({ repo: 'o/r', pr: '7', head, handoff: near });
+    const { body } = read();
+    expect(body).toContain(`- C1-Tile.PNG: not shown, a claim render is named \`C<n>-`);
+    expect(body).toContain(`- ${long}: not shown`);
+  });
 });

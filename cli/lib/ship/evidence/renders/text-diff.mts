@@ -91,9 +91,10 @@ export function textDiff(before: string | null, after: string | null): TextDiff 
   const kept = changed.length
     ? lines.flatMap((line, at) => (near(at) ? [line] : at === 0 || near(at - 1) ? [' …'] : []))
     : [];
-  const shown =
-    kept.length > MAX_DIFF_LINES
-      ? [...kept.slice(0, MAX_DIFF_LINES), ` … ${kept.length - MAX_DIFF_LINES} more lines`]
-      : kept;
+  // The lines a cut hides, its ` …` skip marks not counted as lines.
+  const hidden = kept.slice(MAX_DIFF_LINES).filter((line) => line !== ' …').length;
+  const shown = hidden
+    ? [...kept.slice(0, MAX_DIFF_LINES), ` … ${hidden} more line${hidden === 1 ? '' : 's'}`]
+    : kept;
   return { changes: changed.length, diff: shown };
 }

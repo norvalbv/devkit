@@ -443,6 +443,10 @@ describe('textRender', () => {
     const diff = textRender('C2-x.txt', 'C2', '', lines(60)).diff;
     expect(diff).toHaveLength(41);
     expect(diff.at(-1)).toBe(' … 20 more lines');
+    // Twenty one-line changes, each with its context: the ` …` marks between them are not lines.
+    const base = lines(200);
+    const head = base.replace(/^line (\d*5)$/gm, 'LINE $1');
+    expect(textRender('C2-x.txt', 'C2', base, head).diff.at(-1)).toBe(' … 86 more lines');
   });
 });
 

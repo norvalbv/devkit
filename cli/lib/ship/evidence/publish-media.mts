@@ -26,6 +26,7 @@ import { sectionOf, withoutClaimRegions } from './block.mts';
 import { parseClaims } from './claims.mts';
 import {
   type Ineligible,
+  inlineText,
   type MediaPlan,
   mediaUrls,
   planMedia,
@@ -368,7 +369,12 @@ function planRenders(handoff: string, claims: ReadonlySet<string>) {
   for (const name of names) {
     const text = TEXT_FILE.exec(name);
     const claim = (RENDER_FILE.exec(name) ?? text)?.[1];
-    if (!claim) continue;
+    if (!claim) {
+      notes.push(
+        `${inlineText(name)}: not shown, a claim render is named \`C<n>-<1 to 80 of A-Z a-z 0-9 . _ ->.<png, jpg, webp, gif, txt or yml>\``,
+      );
+      continue;
+    }
     if (!claims.has(claim)) {
       notes.push(`\`${name}\`: not shown, the PR body makes no claim ${claim}`);
       continue;

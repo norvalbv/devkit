@@ -346,6 +346,9 @@ export function shownRenders(body: string): ShownRender[] {
 export const withRendersSection = (body: string, section: string): string =>
   withSection(RENDERS, body, section);
 
+/** A file a test meant as a claim render that neither name pattern takes: named in the PR, unread. */
+export const NEAR_RENDER = /^C[1-9]\d{0,2}-.*\.(png|jpe?g|webp|gif|txt|ya?ml)$/i;
+
 // Text renders: a test may write text instead (an element's markup, its accessibility roles), named
 // for its claim (`C2-close.txt`); its base and head versions are shown as a diff, with no upload.
 
