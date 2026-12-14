@@ -24,6 +24,7 @@ import {
   publishRenders,
   withPrEvidenceLock,
 } from '../lib/ship/evidence/publish-media.mts';
+import { TEXT_CAP } from '../lib/ship/evidence/media.mts';
 import { handOffRenders, rendersHandoff } from '../lib/ship/evidence/renders/handoff.mts';
 
 const temps: string[] = [];
@@ -416,7 +417,7 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
     const { body, attachCalls } = read();
     expect(attachCalls).toBe(1);
     expect(said[0]).toBe('uploaded 3 of 3 render file(s)');
-    expect(said).toContain('`C9-stray.png`: not uploaded, the PR body makes no claim C9');
+    expect(said).toContain('`C9-stray.png`: not shown, the PR body makes no claim C9');
     const c1 = body.slice(body.indexOf('### C1'), body.indexOf('<!-- devkit:evidence:begin -->'));
     const img = (alt: string) =>
       `<img src="https://github.com/user-attachments/assets/\\w+png" width="320" alt="${alt}">`;
@@ -489,6 +490,28 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
       11 * 1024 * 1024,
       false,
     ]);
+    // A text past the size the renders step diffs is handed off the same way, never read in full.
+    writeFileSync(join(evidence, 'artifacts', 'green', 'C1-big.txt'), 'x'.repeat(TEXT_CAP + 1));
+    handOffRenders(evidence, again);
+    expect(readFileSync(join(again, 'green', 'C1-big.txt'), 'utf8')).toBe(
+      '\0'.repeat(TEXT_CAP + 1),
+    );
+  });
+
+  it("shows a claim's text renders as a diff of base and head, with no upload", () => {
+    const { head, read, handoff } = rendered([
+      ['red', 'C1-close.txt', 'button "Close"\n  size: 32\n'],
+      ['green', 'C1-close.txt', 'button "Close"\n  size: 44\n'],
+      ['green', 'C1-roles.yml', '- button: Close\n'],
+    ]);
+    publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    const { body, attachCalls } = read();
+    expect(attachCalls).toBe(0);
+    const c1 = body.slice(body.indexOf('### C1'), body.indexOf('<!-- devkit:evidence:begin -->'));
+    expect(c1).toContain(
+      '> 📄 **Before / after** · `close` · 2 lines removed or added\n>\n> ```diff\n>  button "Close"\n> -  size: 32\n> +  size: 44\n> ```',
+    );
+    expect(c1).toContain('> 📄 **Before / after** · `roles` · only the head run wrote it');
   });
 
   it('never follows a symlink a run left in its artifacts dir', () => {

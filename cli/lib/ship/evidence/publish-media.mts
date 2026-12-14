@@ -31,6 +31,9 @@ import {
   planMedia,
   RENDER_FILE,
   RENDERS,
+  TEXT_FILE,
+  type TextRender,
+  planText,
   type RenderPair,
   renderQaSection,
   renderRendersSection,
@@ -320,10 +323,11 @@ interface RenderFile {
   bytes: number;
 }
 
-const claimNumber = (name: string): number => Number(RENDER_FILE.exec(name)?.[1].slice(1) ?? 0);
+const claimNumber = (name: string): number =>
+  Number((RENDER_FILE.exec(name) ?? TEXT_FILE.exec(name))?.[1].slice(1) ?? 0);
 
-/** The pairs this PR shows, the distinct files they need, and why anything was left out: a render
- * whose claim the body does not make, a file over the size limit, or one past the file limit. */
+/** The pairs and texts this PR shows, the files they need, and why any is left out: no such claim,
+ * not an image, over the size or file limit, or past the texts' limits. */
 function planRenders(handoff: string, claims: ReadonlySet<string>) {
   const notes: string[] = [];
   const files = new Map<string, RenderFile>();
@@ -357,18 +361,37 @@ function planRenders(handoff: string, claims: ReadonlySet<string>) {
     ),
   ].sort((a, b) => claimNumber(a) - claimNumber(b) || a.localeCompare(b));
   const pairs: RenderPair[] = [];
+  const texts: TextRender[] = [];
+  // Read whole, never cut before the diff: a change past a cut would read as no change.
+  const file = (run: string, name: string) => join(handoff, run, name);
+  let used = 0;
   for (const name of names) {
-    const claim = RENDER_FILE.exec(name)?.[1];
+    const text = TEXT_FILE.exec(name);
+    const claim = (RENDER_FILE.exec(name) ?? text)?.[1];
     if (!claim) continue;
     if (!claims.has(claim)) {
-      notes.push(`\`${name}\`: not uploaded, the PR body makes no claim ${claim}`);
+      notes.push(`\`${name}\`: not shown, the PR body makes no claim ${claim}`);
+      continue;
+    }
+    if (text) {
+      const sides = {
+        size: (run: 'red' | 'green') =>
+          plainEntry(file(run, name), 'file') ? lstatSync(file(run, name)).size : null,
+        read: (run: 'red' | 'green') => readFileSync(file(run, name)),
+        shown: texts.length,
+        used,
+      };
+      const { render, size, why } = planText(name, claim, sides);
+      if (render) texts.push(render);
+      else notes.push(`\`${name}\`: not shown, ${why}`);
+      used += size;
       continue;
     }
     const before = side('red', name);
     const after = side('green', name);
     if (before || after) pairs.push({ name, claim, before, after });
   }
-  return { pairs, files: [...files.values()], notes };
+  return { pairs, texts, files: [...files.values()], notes };
 }
 
 export interface RenderArgs {
@@ -398,8 +421,8 @@ function uploadRenders({ repo, pr, head, handoff }: RenderArgs): string[] {
   const pull = readPull(repo, pr);
   if (pull.headRefOid !== head) return ['the PR head moved; the renders were not uploaded'];
   const claims = new Set(parseClaims(withoutClaimRegions(pull.body)).map((claim) => claim.id));
-  const { pairs, files, notes } = planRenders(handoff, claims);
-  if (!pairs.length && !notes.length) return [];
+  const { pairs, texts, files, notes } = planRenders(handoff, claims);
+  if (!pairs.length && !texts.length && !notes.length) return [];
   const existing = mediaUrls(sectionOf(RENDERS, pull.body));
   const fresh = files.filter((file) => !existing.has(file.sha));
   // A side whose file did not reach the PR says why, so its claim never reads it as pending.
@@ -410,7 +433,7 @@ function uploadRenders({ repo, pr, head, handoff }: RenderArgs): string[] {
       return { ...pair, before: mark(pair.before), after: mark(pair.after) };
     });
   const section = (refs: ReadonlyMap<string, string>, extra: string[] = [], shown = pairs) =>
-    renderRendersSection(shown, refs, [...notes, ...extra], head);
+    renderRendersSection(shown, refs, [...notes, ...extra], texts, head);
   if (!fresh.length || !ghCanAttach()) {
     const unsent = fresh.length
       ? ['the renders need gh 2.99 or newer (`gh pr edit --attach`)']

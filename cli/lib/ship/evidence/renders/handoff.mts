@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { artifactsDir } from '../../../baseline-status/regression/artifacts.mts';
-import { RENDER_FILE } from '../media.mts';
+import { RENDER_FILE, TEXT_CAP, TEXT_FILE } from '../media.mts';
 
 /** The largest render uploaded: GitHub's image limit. */
 export const RENDER_CAP = 10 * 1024 * 1024;
@@ -58,13 +58,15 @@ export function handOffRenders(evidenceDir: string, handoff: string): number {
     const from = artifactsDir(evidenceDir, run);
     if (!plainEntry(from, 'dir')) continue;
     for (const name of readdirSync(from).sort()) {
-      if (!RENDER_FILE.test(name) || !plainEntry(join(from, name), 'file')) continue;
+      const claimed = RENDER_FILE.test(name) || TEXT_FILE.test(name);
+      if (!claimed || !plainEntry(join(from, name), 'file')) continue;
       mkdirSync(join(handoff, run), { recursive: true, mode: 0o700 });
-      // An oversized render is never uploaded, so its bytes are never copied: an empty file of its
-      // size keeps what the renders step needs to say so.
+      // A render past what the renders step uploads (an image) or diffs (a text) is never read there,
+      // so its bytes are never copied: an empty file of its size keeps what it needs to say so.
       const { size } = lstatSync(join(from, name));
       const to = join(handoff, run, name);
-      if (size <= RENDER_CAP) copyFileSync(join(from, name), to);
+      if (size <= (TEXT_FILE.test(name) ? TEXT_CAP : RENDER_CAP))
+        copyFileSync(join(from, name), to);
       else {
         writeFileSync(to, '');
         truncateSync(to, size);

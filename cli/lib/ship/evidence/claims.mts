@@ -21,6 +21,9 @@ import {
   inlineText,
   type ShownRender,
   shownRenders,
+  shownTexts,
+  type TextRender,
+  textState,
   type TaggedStill,
   taggedStills,
 } from './media.mts';
@@ -264,6 +267,7 @@ interface ClaimData {
   outcome: ReturnType<typeof readEvidenceBlock>;
   stills: TaggedStill[];
   renders: ShownRender[];
+  texts: TextRender[];
 }
 
 function claimData(body: string, head: string | null): ClaimData {
@@ -275,6 +279,7 @@ function claimData(body: string, head: string | null): ClaimData {
     outcome: readEvidenceBlock(body, head ?? ''),
     stills: taggedStills(body),
     renders: shownRenders(body),
+    texts: shownTexts(body),
   };
 }
 
@@ -385,20 +390,19 @@ function shownLines(claim: Claim, data: ClaimData, compact: boolean): string[] {
 }
 
 const SHOWN_RENDERS = 3;
+const SHOWN_TEXTS = 2;
 
-/** A render's own name: its file name less the claim prefix and the extension. */
-const renderLabel = (pair: ShownRender): string =>
-  pair.name.replace(/^C\d+-/, '').replace(/\.[a-z]+$/, '');
+/** A render or text a run at an earlier head wrote, still shown after a push made outside ship. */
+const fromEarlier = (data: ClaimData, head: string | undefined): string =>
+  data.head && head && head !== data.head ? ` · from ${short(head)}, before the latest push` : '';
+
+/** A claim render's own name: its file name less the claim prefix and the extension. */
+const fileLabel = (name: string): string => name.replace(/^C\d+-/, '').replace(/\.[a-z]+$/, '');
 
 /** The before/after lines of a claim's region: each render its tests wrote, base beside head. */
 function renderLines(claim: Claim, data: ClaimData, compact: boolean): string[] {
   const pairs = data.renders.filter((pair) => pair.claim === claim.id);
   if (!pairs.length) return [];
-  // A render a run at an earlier head wrote, still shown after a push made outside ship.
-  const stale = (pair: ShownRender) =>
-    data.head && pair.head && pair.head !== data.head
-      ? ` · from ${short(pair.head)}, before the latest push`
-      : '';
   // Every side says what it is, compact or not: an image, none, left out (and why), or uploading.
   const status = (side: ShownRender['before'], run: string) =>
     !side
@@ -412,7 +416,7 @@ function renderLines(claim: Claim, data: ClaimData, compact: boolean): string[] 
     const links = (pair: ShownRender) =>
       `${said(pair.before, pair.beforeUrl, 'before', 'base')}, ${said(pair.after, pair.afterUrl, 'after', 'head')}`;
     return [
-      `🖼️ **Before / after** · ${pairs.map((pair) => `${renderLabel(pair)}${stale(pair)}: ${links(pair)}`).join(' · ')}`,
+      `🖼️ **Before / after** · ${pairs.map((pair) => `${fileLabel(pair.name)}${fromEarlier(data, pair.head)}: ${links(pair)}`).join(' · ')}`,
     ];
   }
   const cell = (side: ShownRender['before'], url: string | null, alt: string, run: string) =>
@@ -423,7 +427,7 @@ function renderLines(claim: Claim, data: ClaimData, compact: boolean): string[] 
       .slice(0, SHOWN_RENDERS)
       .flatMap((pair, at) => [
         ...(at ? [''] : []),
-        `🖼️ **Before / after** · \`${renderLabel(pair)}\`${pair.before?.sha === pair.after?.sha ? ' · the same on the base and the head' : ''}${stale(pair)}`,
+        `🖼️ **Before / after** · \`${fileLabel(pair.name)}\`${pair.before?.sha === pair.after?.sha ? ' · the same on the base and the head' : ''}${fromEarlier(data, pair.head)}`,
         '',
         '| Before (base) | After (head) |',
         '| --- | --- |',
@@ -433,11 +437,37 @@ function renderLines(claim: Claim, data: ClaimData, compact: boolean): string[] 
   ];
 }
 
+/** The text lines of a claim's region: each text render as a diff of its base and head versions. */
+function textLines(claim: Claim, data: ClaimData, compact: boolean): string[] {
+  const texts = data.texts.filter((text) => text.claim === claim.id);
+  const heading = (text: TextRender) =>
+    `📄 **Before / after** · \`${fileLabel(text.name)}\` · ${textState(text)}${fromEarlier(data, text.head)}`;
+  if (compact) return texts.length ? [texts.map(heading).join(' · ')] : [];
+  const more = texts.length - SHOWN_TEXTS;
+  const shown = texts.slice(0, SHOWN_TEXTS).flatMap((text, at) => {
+    if (!text.diff.length) return [...(at ? [''] : []), heading(text)];
+    // The fence outruns any backtick run in the text, so no line of it can close the block.
+    const run = Math.max(
+      2,
+      ...text.diff.map((line) => Math.max(0, ...(line.match(/`+/g) ?? []).map((m) => m.length))),
+    );
+    const fence = '`'.repeat(run + 1);
+    return [...(at ? [''] : []), heading(text), '', `${fence}diff`, ...text.diff, fence];
+  });
+  return [
+    ...shown,
+    ...(more > 0
+      ? ['', `… and ${more} more text${more === 1 ? '' : 's'}, named in the Renders section`]
+      : []),
+  ];
+}
+
 function region(claim: Claim, data: ClaimData, compact: boolean): string | null {
   // Each group is its own paragraph: a line right after a list item would join that item.
   const groups = [
     has(claim, 'Tests') ? testLines(claim, data, compact) : [],
     renderLines(claim, data, compact),
+    textLines(claim, data, compact),
     shownLines(claim, data, compact),
   ].filter((group) => group.length);
   if (!groups.length) return null;

@@ -1,18 +1,25 @@
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ARTIFACTS_ENV, artifactsDir, withArtifactsDir } from './artifacts.mts';
 
 const saved = process.env[ARTIFACTS_ENV];
+const made: string[] = [];
+const evidenceDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'artifacts-'));
+  made.push(dir);
+  return dir;
+};
 afterEach(() => {
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
   if (saved === undefined) delete process.env[ARTIFACTS_ENV];
   else process.env[ARTIFACTS_ENV] = saved;
 });
 
 describe('withArtifactsDir', () => {
   it("names the run's own new directory while it runs, then restores what was there", async () => {
-    const evidence = mkdtempSync(join(tmpdir(), 'artifacts-'));
+    const evidence = evidenceDir();
     process.env[ARTIFACTS_ENV] = '/outer';
     const seen = await withArtifactsDir(evidence, 'red', async () => process.env[ARTIFACTS_ENV]);
     expect(seen).toBe(artifactsDir(evidence, 'red'));
@@ -22,7 +29,7 @@ describe('withArtifactsDir', () => {
 
   it('leaves the variable unset after a run that began without it, even when the run throws', async () => {
     delete process.env[ARTIFACTS_ENV];
-    const evidence = mkdtempSync(join(tmpdir(), 'artifacts-'));
+    const evidence = evidenceDir();
     const failing = withArtifactsDir(evidence, 'green', async () => {
       throw new Error('run failed');
     });

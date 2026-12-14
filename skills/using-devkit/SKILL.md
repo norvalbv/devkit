@@ -296,6 +296,10 @@ devkit command.
     and, when `inject('artifacts')` is set, save with
     `` await locator.screenshot({ path: `${inject('artifacts')}/C1-tile.png` }) ``. Uploads are
     public and irreversible: render fixture data only.
+  - A test can write text instead, with no upload: `C2-<name>.txt` (or `.yml`) holding what the
+    claim changes, such as an element's markup (`prettyDOM(el)` in a jsdom test) or its
+    accessibility roles. Ship shows its base and head versions as a diff under the claim. A jsdom
+    test writes it with `node:fs`; Vitest browser mode's `writeFile` cannot reach the directory.
   - `Why`, `What I need from you` and the claim headings come first because the gates read only
     the first ~2KB of the message. On a `--pr` follow-up the body is that commit's message, so
     update the claims with `devkit pr-body`.
