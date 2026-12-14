@@ -550,6 +550,6 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
     const many = join(root, 'handoff-many');
     handOffRenders(join(root, 'evidence'), many);
     publishRenders({ repo: 'o/r', pr: '7', head, handoff: many });
-    expect(read().body).toContain('- 4 more files not shown');
+    expect(read().body).toContain('- … and 4 more not listed');
   });
 });

@@ -400,7 +400,7 @@ function planRenders(handoff: string, claims: ReadonlySet<string>) {
   }
   // One note per file, so a run that writes hundreds cannot push the PR body past its limit.
   const more = notes.length - MAX_NOTES;
-  const said = more > 0 ? [...notes.slice(0, MAX_NOTES), `${more} more files not shown`] : notes;
+  const said = more > 0 ? [...notes.slice(0, MAX_NOTES), `… and ${more} more not listed`] : notes;
   return { pairs, texts, files: [...files.values()], notes: said };
 }
 
