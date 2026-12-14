@@ -287,6 +287,15 @@ devkit command.
     and the QA stills tagged with it. A test that passed on the base too is called out as not
     showing the change. Don't write or edit those regions: every PR-body write rebuilds them, and
     a pasted one is dropped.
+  - A test can show a claim's before and after. Ship runs the PR's tests on the base (red) and on
+    the head (green), each with `EVIDENCE_ARTIFACTS_DIR` naming a directory of its own; an image the
+    test writes there named for its claim (`C1-<name>.png`, also jpg, webp or gif) is the before on
+    red and the after on green. Ship uploads them and shows them side by side under that claim (a
+    side no run wrote reads "no render from the base run"). In Vitest browser mode, pass the directory
+    from vitest.config (`test: { provide: { artifacts: process.env.EVIDENCE_ARTIFACTS_DIR ?? '' } }`)
+    and, when `inject('artifacts')` is set, save with
+    `` await locator.screenshot({ path: `${inject('artifacts')}/C1-tile.png` }) ``. Uploads are
+    public and irreversible: render fixture data only.
   - `Why`, `What I need from you` and the claim headings come first because the gates read only
     the first ~2KB of the message. On a `--pr` follow-up the body is that commit's message, so
     update the claims with `devkit pr-body`.

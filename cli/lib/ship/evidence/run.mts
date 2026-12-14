@@ -3,7 +3,7 @@
 // Ship's PR-body steps, run by publish-evidence.sh. `budget` sizes the bound, `publish` writes the
 // red/green block, `publish-media` the QA capture, `notes` advisories, `body` cleans caller text and
 // adds the UI task item, and `ui-item` adds that item to an open PR whose body this ship did not write.
-import { mkdtempSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -49,7 +49,13 @@ import {
 } from './config.mts';
 import { type EvidenceOutcome, inconclusive, notRun, outcomeFromRegression } from './outcome.mts';
 import { finalBody, publishBody, type PublishResult, readPull } from './pr-body.mts';
-import { publishMedia, withPrEvidenceLock } from './publish-media.mts';
+import {
+  handOffRenders,
+  publishMedia,
+  publishRenders,
+  rendersHandoff,
+  withPrEvidenceLock,
+} from './publish-media.mts';
 import { buildRedCommit, classifyChange, prBase, treeOf } from './red-ref.mts';
 import { reviewerNotes, upsertNotes } from './reviewer-notes.mts';
 import { withUiItem } from './ui-item.mts';
@@ -298,6 +304,14 @@ export async function publish(args: PublishArgs): Promise<Published | null> {
     `evidence: ${status}${reason ? ` (${reason})` : ''}: ${detail} [PR body ${result}${edit}]`,
   );
   const { outcome, tests } = produced;
+  // The renders step uploads these after the evidence dir is gone; it is not this step's to wait on.
+  if (produced.evidenceDir && result === 'written') {
+    try {
+      handOffRenders(produced.evidenceDir, rendersHandoff(cwd, repo, pr, head));
+    } catch (error) {
+      console.error(`evidence: the claim renders were not handed off: ${errorMessage(error)}`);
+    }
+  }
   keepEvidence(produced.evidenceDir, args.keepIn, status === 'captured');
   return { outcome, tests, publish: result, verdict: verdict?.verdict?.verdict ?? null };
 }
@@ -419,6 +433,24 @@ async function main(argv: string[]): Promise<void> {
     withPrEvidenceLock(source, { repo, pr }, media, LOCK_WAIT_MS);
     return;
   }
+  if (command === 'publish-renders') {
+    const [cwd, repo, pr, head] = ['cwd', 'repo', 'pr', 'head'].map((name) =>
+      required(values, name),
+    );
+    const handoff = rendersHandoff(cwd, repo, pr, head);
+    try {
+      const said = withPrEvidenceLock(
+        cwd,
+        { repo, pr },
+        () => publishRenders({ repo, pr, head, handoff }),
+        LOCK_WAIT_MS,
+      );
+      for (const line of said) console.error(`evidence: renders: ${line}`);
+    } finally {
+      rmSync(handoff, { recursive: true, force: true });
+    }
+    return;
+  }
   if (command === 'notes') {
     const [repo, pr, head] = ['repo', 'pr', 'head'].map((name) => required(values, name));
     if (resolveGuardConfig(values.cwd ?? process.cwd()).review.prNotes !== false)
@@ -427,7 +459,7 @@ async function main(argv: string[]): Promise<void> {
   }
   if (command !== 'publish')
     throw new Error(
-      'usage: run.mts budget <dir> | publish … | publish-media … | notes … | body … | claims-check … | ui-item …',
+      'usage: run.mts budget <dir> | publish … | publish-media … | publish-renders … | notes … | body … | claims-check … | ui-item …',
     );
   // The step's start, from the shell, so a fallback run after a killed one times the whole step.
   const started = Number(values.started) * 1000;

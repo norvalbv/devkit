@@ -17,7 +17,13 @@ import {
   readEvidenceBlock,
   withoutClaimRegions,
 } from './block.mts';
-import { inlineText, type TaggedStill, taggedStills } from './media.mts';
+import {
+  inlineText,
+  type ShownRender,
+  shownRenders,
+  type TaggedStill,
+  taggedStills,
+} from './media.mts';
 
 /** The lines a claim may carry under its heading, in the order the template lists them. */
 const LABELS = ['Code', 'Why', 'Tests', 'Shown', 'Not checked', 'Decide'] as const;
@@ -257,6 +263,7 @@ interface ClaimData {
   stored: Stored | null;
   outcome: ReturnType<typeof readEvidenceBlock>;
   stills: TaggedStill[];
+  renders: ShownRender[];
 }
 
 function claimData(body: string, head: string | null): ClaimData {
@@ -267,6 +274,7 @@ function claimData(body: string, head: string | null): ClaimData {
     stored: readCommentJson(block, TESTS_OPEN, storedSchema),
     outcome: readEvidenceBlock(body, head ?? ''),
     stills: taggedStills(body),
+    renders: shownRenders(body),
   };
 }
 
@@ -286,7 +294,7 @@ function testLines(claim: Claim, data: ClaimData, compact: boolean): string[] {
       : outcome.status === 'not-run'
         ? `not run${outcome.reason ? ` (${outcome.reason})` : ''}`
         : outcome.status === 'inconclusive'
-          ? `the red/green run was inconclusive: ${clip(plain(outcome.detail), 200)}`
+          ? `the red/green run was inconclusive: ${plain(clip(outcome.detail, 200))}`
           : `this PR's evidence was recorded without per-test results`;
     return [`⚪ **Tests** · not checked by devkit: ${why}`];
   }
@@ -376,10 +384,54 @@ function shownLines(claim: Claim, data: ClaimData, compact: boolean): string[] {
   ];
 }
 
+const SHOWN_RENDERS = 3;
+
+/** A render's own name: its file name less the claim prefix and the extension. */
+const renderLabel = (pair: ShownRender): string =>
+  pair.name.replace(/^C\d+-/, '').replace(/\.[a-z]+$/, '');
+
+/** The before/after lines of a claim's region: each render its tests wrote, base beside head. */
+function renderLines(claim: Claim, data: ClaimData, compact: boolean): string[] {
+  const pairs = data.renders.filter((pair) => pair.claim === claim.id);
+  if (!pairs.length) return [];
+  if (compact) {
+    const links = (pair: ShownRender) =>
+      [
+        pair.beforeUrl ? `[before](${pair.beforeUrl})` : '',
+        pair.afterUrl ? `[after](${pair.afterUrl})` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+    return [
+      `🖼️ **Before / after** · ${pairs.map((pair) => `${renderLabel(pair)}: ${links(pair)}`).join(' · ')}`,
+    ];
+  }
+  const cell = (side: ShownRender['before'], url: string | null, alt: string, run: string) => {
+    if (!side) return `no render from the ${run} run`;
+    if (url) return `<img src="${url}" width="320" alt="${alt}">`;
+    return side.left ? `not in the PR: ${side.left}` : 'still uploading';
+  };
+  const more = pairs.length - SHOWN_RENDERS;
+  return [
+    ...pairs
+      .slice(0, SHOWN_RENDERS)
+      .flatMap((pair, at) => [
+        ...(at ? [''] : []),
+        `🖼️ **Before / after** · \`${renderLabel(pair)}\`${pair.before?.sha === pair.after?.sha ? ' · the same on the base and the head' : ''}`,
+        '',
+        '| Before (base) | After (head) |',
+        '| --- | --- |',
+        `| ${cell(pair.before, pair.beforeUrl, `${pair.name} before`, 'base')} | ${cell(pair.after, pair.afterUrl, `${pair.name} after`, 'head')} |`,
+      ]),
+    ...(more > 0 ? ['', `… and ${more} more in the Renders section`] : []),
+  ];
+}
+
 function region(claim: Claim, data: ClaimData, compact: boolean): string | null {
   // Each group is its own paragraph: a line right after a list item would join that item.
   const groups = [
     has(claim, 'Tests') ? testLines(claim, data, compact) : [],
+    renderLines(claim, data, compact),
     shownLines(claim, data, compact),
   ].filter((group) => group.length);
   if (!groups.length) return null;

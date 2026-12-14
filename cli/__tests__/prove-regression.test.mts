@@ -104,6 +104,9 @@ if (process.env.MUTATE_GIT_CONFIG) {
     Buffer.concat([config, Buffer.from('\\n[proof]\\n\\tmutated = ' + passed + '\\n')]),
   );
 }
+if (process.env.EVIDENCE_ARTIFACTS_DIR) {
+  writeFileSync(process.env.EVIDENCE_ARTIFACTS_DIR + '/C1-value.png', actual);
+}
 if (process.env.SIBLING_ROOT) {
   const sibling = (...args) => execFileSync('git', ['-C', process.env.SIBLING_ROOT, ...args]);
   const id = process.pid;
@@ -281,6 +284,10 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+// A capture these tests run inside (ship's own red/green run) hands them its artifacts dir; the
+// captures they make must use their own, so a base without artifacts never writes into the outer one.
+delete process.env.EVIDENCE_ARTIFACTS_DIR;
+
 describe('devkit prove-regression', () => {
   it('signals only a live Windows helper through its retained process handle', () => {
     expect(windowsSupervisor.windowsHelperCanBeSignalled(false)).toBe(true);
@@ -443,6 +450,10 @@ describe('devkit prove-regression', () => {
     ]);
     expect(evidence.green.results).toEqual([{ ...test, status: 'passed' }]);
     expect([evidence.red.resultsOmitted, evidence.green.resultsOmitted]).toEqual([0, 0]);
+    // Each run wrote into its own artifacts dir, kept beside the evidence; the variable is not leaked.
+    const artifact = (run: string) =>
+      readFileSync(join(directory, 'artifacts', run, 'C1-value.png'), 'utf8');
+    expect([artifact('red'), artifact('green')]).toEqual(['broken', 'fixed']);
     expect(evidence.red).toMatchObject({
       sha: fx.red,
       exitCode: 1,

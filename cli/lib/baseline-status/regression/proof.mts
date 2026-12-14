@@ -15,6 +15,7 @@ import {
   type RegressionTestCounts,
   type RegressionTestOutcomes,
 } from './evidence.mts';
+import { withArtifactsDir } from './artifacts.mts';
 import { renderRegressionEvidence } from './markdown.mts';
 import {
   createRegressionClone,
@@ -270,14 +271,16 @@ async function runOperand(
   const stdoutPath = join(evidenceDir, `${name}.stdout.log`);
   const stderrPath = join(evidenceDir, `${name}.stderr.log`);
   const commandResultPath = join(evidenceDir, `${name}.command.json`);
-  const result = await runManaged(
-    command,
-    cwd,
-    stdoutPath,
-    stderrPath,
-    commandResultPath,
-    ownershipToken,
-    signalGuard,
+  const result = await withArtifactsDir(evidenceDir, name, () =>
+    runManaged(
+      command,
+      cwd,
+      stdoutPath,
+      stderrPath,
+      commandResultPath,
+      ownershipToken,
+      signalGuard,
+    ),
   );
   const report = vitestReport
     ? captureVitestReport(
