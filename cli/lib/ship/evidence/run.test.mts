@@ -68,10 +68,12 @@ describe('run.mts claims-check', () => {
     expect(r.stderr).toContain('Nothing was committed, pushed or recorded');
   });
 
-  it('refuses a test named without quotes, which would match its whole file', () => {
-    const r = check('### C1 · The bar shows a tile\nTests: `a.test.ts` › renders the tile\n');
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("C1's Tests: line names a test without quotes");
+  it('refuses a test name unquoted or never closed, which would match its whole file', () => {
+    for (const ref of ['› renders the tile', '› "renders the tile']) {
+      const r = check(`### C1 · The bar shows a tile\nTests: \`a.test.ts\` ${ref}\n`);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("C1's Tests: line names a test without a complete quoted name");
+    }
   });
 
   it('refuses a body with no claims only when guard.config.json requires them', () => {

@@ -436,7 +436,8 @@ describe('devkit prove-regression', () => {
     const { evidence, directory } = readEvidence(result.stdout);
     expect(evidence.schema).toBe(5);
     expect(evidence.status).toBe('captured');
-    const test = { file: 'ticket.test.mjs', name: 'ticket behavior returns the fixed value' };
+    const name = 'ticket behavior returns the fixed value';
+    const test = { file: 'ticket.test.mjs', fullName: name, name };
     expect(evidence.red.results).toEqual([
       { ...test, status: 'failed', message: expect.stringContaining('expected broken') },
     ]);
@@ -728,6 +729,7 @@ describe('devkit prove-regression', () => {
       [
         {
           file: 'a.test.mts',
+          fullName: 'fails at <checkout>',
           name: 'fails at <checkout>',
           status: 'failed',
           message: 'at <dependency-store>/vitest.js',
@@ -735,6 +737,32 @@ describe('devkit prove-regression', () => {
       ],
       0,
     ]);
+  });
+
+  it('gives a test named with its checkout path one identity in both clones', () => {
+    const report = (root: string) =>
+      JSON.stringify({
+        success: true,
+        numTotalTests: 1,
+        numPassedTests: 1,
+        numFailedTests: 0,
+        numPendingTests: 0,
+        numTodoTests: 0,
+        testResults: [
+          {
+            name: `${root}/a.test.mts`,
+            status: 'passed',
+            assertionResults: [
+              { fullName: `resolves ${root}/x`, status: 'passed', failureMessages: [] },
+            ],
+          },
+        ],
+      });
+    const [red, green] = ['/tmp/clones/red', '/tmp/clones/green'].map(
+      (root) => parseVitestRegressionReport(report(root), root).results[0],
+    );
+    expect(red.fullName).toBe('resolves <checkout>/x');
+    expect(green.fullName).toBe(red.fullName);
   });
 
   it("keeps a failure's describe titles and cuts its message where the stack trace starts", () => {

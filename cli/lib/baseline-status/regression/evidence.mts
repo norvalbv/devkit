@@ -28,6 +28,9 @@ export interface RegressionFailureSummary {
  * (skips and todos read skipped); a failure carries its first message. */
 export interface RegressionTestResult {
   file: string;
+  /** The report's full name with checkout roots scrubbed: the identity red and green match on. */
+  fullName: string;
+  /** That name bounded and scrubbed for display; two tests may share it. */
   name: string;
   /** Describe titles then the test's own title, when the report gave them. */
   path?: string[];
@@ -254,12 +257,14 @@ const CHECKOUT_PREFIX = /^<checkout>\//;
 /** One assertion as a result: names and message bounded like a failure summary's. */
 function testResult(
   file: string,
+  fullName: string,
   assertion: ParsedVitestAssertion,
   status: RegressionTestResult['status'],
   bound: (text: string, limit: number) => string,
 ): RegressionTestResult {
   const result: RegressionTestResult = {
     file,
+    fullName,
     name: bound(assertion.fullName, MAX_FAILURE_NAME_CHARS) || '(unnamed test)',
     status,
   };
@@ -325,7 +330,9 @@ export function parseVitestRegressionReport(
       const key = `${fileKey}\0${assertion.fullName}`;
       const prior = tests.get(key);
       if (!prior || OUTCOME_RANK[outcome] > OUTCOME_RANK[prior]) tests.set(key, outcome);
-      const result = testResult(relative, assertion, outcome, (text, limit) =>
+      // Roots scrubbed, so red's and green's clones give one test one identity; never clipped.
+      const fullName = scrubRoots(assertion.fullName, checkoutRoot, dependencySource);
+      const result = testResult(relative, fullName, assertion, outcome, (text, limit) =>
         boundedText(text, limit, checkoutRoot, dependencySource),
       );
       // A repeated name keeps its worst outcome here too, as `tests` does.

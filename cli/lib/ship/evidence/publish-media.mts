@@ -191,13 +191,14 @@ const uploadFailed = (entry: EvidenceEntry): string => `\`${entry.file}\`: uploa
  * failed upload is named rather than left as a dead link. Returns the captures that failed. */
 function attachFresh(
   args: MediaArgs,
+  /** Already through finalBody, so the upload is the first thing that can fail here. */
   body: string,
   staging: string,
   files: string[],
   plan: MediaPlan,
 ): EvidenceEntry[] {
   const { repo, pr } = args;
-  writeFileSync(join(staging, 'body.md'), finalBody(body, args.head));
+  writeFileSync(join(staging, 'body.md'), body);
   writeBodyAttaching(repo, pr, staging, files);
   const after = readPull(repo, pr);
   const urls = uploadedMedia(after.body);
@@ -287,7 +288,8 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
     console.error(
       `evidence: attaching ${files.length} QA capture file(s): ${fresh.map((e) => e.file).join(', ')}`,
     );
-    const body = withQaSection(latest.body, renderQaSection(plan, refs));
+    // Fitted first: a body that cannot be written must not leave its captures recorded as sent.
+    const body = finalBody(withQaSection(latest.body, renderQaSection(plan, refs)), args.head);
     // Recorded before the upload, so a failed or interrupted one is never sent twice.
     recordUploads(dir, fresh, prUrl);
     const failed = attachFresh(args, body, staging, files, plan);

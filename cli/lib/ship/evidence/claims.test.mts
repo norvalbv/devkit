@@ -67,8 +67,9 @@ function test(
   name: string,
   status: RegressionTestResult['status'],
   message?: string,
+  fullName = name,
 ): RegressionTestResult {
-  const result: RegressionTestResult = { file, name, status };
+  const result: RegressionTestResult = { file, fullName, name, status };
   if (message) result.message = message;
   return result;
 }
@@ -97,6 +98,14 @@ const EVIDENCE: RegressionEvidence = {
     test('src/new.test.tsx', 'saves', 'passed'),
   ]),
 };
+
+const OUTCOME = {
+  status: 'captured',
+  reason: null,
+  detail: 'ok',
+  headSha: HEAD,
+  baseSha: null,
+} as const;
 
 /** A PR body as ship leaves it: the caller's text, then the evidence block with the tests line. */
 function shipped(body = BODY, evidence: RegressionEvidence | null = EVIDENCE): string {
@@ -279,5 +288,53 @@ describe('finalBody', () => {
     );
     expect(body).toContain('<!-- devkit:evidence:claim:C1:begin -->');
     expect(() => finalBody('y'.repeat(BODY_LIMIT + 1), HEAD)).toThrow(/over GitHub's 65,536 limit/);
+  });
+
+  it('shortens the claim regions when the body still does not fit, keeping every caller byte', () => {
+    const base = shipped();
+    const compact = refreshClaims(base, HEAD, true).length;
+    expect(refreshClaims(base, HEAD).length).toBeGreaterThan(compact);
+    const filler = `${'z'.repeat(BODY_LIMIT - compact - 2)}\n\n`;
+    const body = finalBody(`${filler}${base}`, HEAD);
+    expect(body.length).toBeLessThanOrEqual(BODY_LIMIT);
+    expect(body.startsWith(filler)).toBe(true);
+    expect(body).toContain('> ✅ **Tested** · 1 test fails on the base and passes on the head');
+    expect(body).not.toContain('· on the base: `expected "circle" to be "tile"`');
+  });
+});
+
+describe('testsDataLine', () => {
+  const stored = (line: string | null) =>
+    JSON.parse((line ?? '').slice('<!-- devkit:evidence:tests '.length, -' -->'.length));
+
+  it('keeps two tests apart when only their bounded names match', () => {
+    const red = [
+      test('a.test.ts', 'handles input', 'passed', undefined, 'handles  input'),
+      test('a.test.ts', 'handles input', 'failed', 'was wrong', 'handles input'),
+    ];
+    const green = [
+      test('a.test.ts', 'handles input', 'failed', 'now wrong', 'handles  input'),
+      test('a.test.ts', 'handles input', 'passed', undefined, 'handles input'),
+    ];
+    const evidence: RegressionEvidence = { ...EVIDENCE, red: operand(red), green: operand(green) };
+    const body = '### C1 · Input is handled\nTests: `a.test.ts`\n';
+    const out = refreshClaims(
+      `${body}\n${renderEvidenceBlock(OUTCOME, null, undefined, testsDataLine(evidence, HEAD, parseClaims(body)))}\n`,
+      HEAD,
+    );
+    expect(out).toContain('> ❌ **Tests** · 1 test fails on the head');
+    expect(out).toContain('- `handles input` fails on the head: `now wrong`');
+  });
+
+  it('stays within its size once escaped, and lists only the files of tests it kept', () => {
+    const many = Array.from({ length: 300 }, (_, i) =>
+      test(`f${i}.test.ts`, `t${i}`, 'failed', '<b>'.repeat(60)),
+    );
+    const evidence: RegressionEvidence = { ...EVIDENCE, red: operand(many), green: operand(many) };
+    const line = testsDataLine(evidence, HEAD, []);
+    expect(line?.length).toBeLessThanOrEqual(12_000);
+    const { files, tests, omitted } = stored(line);
+    expect(omitted).toBe(300 - tests.length);
+    expect(files).toHaveLength(tests.length);
   });
 });

@@ -15,8 +15,9 @@ const LINE = new RegExp(`^(?:[-*+][ \\t]+)?(${LABELS.join('|')}):[ \\t]*(.*)$`, 
 const TEST_REF = /`([^`]+)`(?:[ \t]*(?:›|>|::)[ \t]*"([^"]+)")?/;
 const TEST_REFS = new RegExp(TEST_REF.source, 'g');
 const LIST_ITEM = /^[ \t]*[-*+][ \t]+/;
-/** A test name after `›` that is not quoted would be dropped, leaving the ref to name the whole file. */
-const UNQUOTED_NAME = /`[^`]+`[ \t]*(?:›|>|::)[ \t]*[^"\s]/;
+/** A `›` not followed by a whole quoted name (unquoted, or never closed) would be dropped, leaving
+ * the ref to name every test in its file. */
+const INCOMPLETE_NAME = /`[^`]+`[ \t]*(?:›|>|::)(?![ \t]*"[^"]+")/;
 /** A devkit-owned HTML comment ends a claim: what follows is devkit's, not the claim's. */
 const DEVKIT_HTML = /^<!-- devkit:/;
 const hasCode = (node) => node.type === 'inlineCode' ||
@@ -94,8 +95,8 @@ export function claimProblems(body, require) {
             problems.push(`${id}'s heading names code: keep it to what changed for a user or caller, and put code names on its Code: line`);
         if (!EVIDENCE_LABELS.some((wanted) => has(claim, wanted)))
             problems.push(`${id} has no Tests:, Shown: or Not checked: line: say how it is shown, or what you did not check`);
-        if (claim.lines.some((line) => line.label === 'Tests' && UNQUOTED_NAME.test(line.text)))
-            problems.push(`${id}'s Tests: line names a test without quotes: write \`file\` › "test name"`);
+        if (claim.lines.some((line) => line.label === 'Tests' && INCOMPLETE_NAME.test(line.text)))
+            problems.push(`${id}'s Tests: line names a test without a complete quoted name: write \`file\` › "test name"`);
         if (claim.lines.some((line) => line.label === 'Tests' && !TEST_REF.test(line.text)))
             problems.push(`${id}'s Tests: line names no test: write \`path/to/file.test.ts\` › "test name"`);
         return problems;
@@ -125,7 +126,8 @@ const MAX_STORED_TESTS = 120;
 const MAX_STORED_CHARS = 12_000;
 const MAX_MESSAGE_CHARS = 200;
 const CHECKOUT = /^<checkout>\//;
-const testKey = (result) => `${result.file}\0${result.name}`;
+/** A test's identity across red and green: its file and exact full name, never the bounded one. */
+const testKey = (result) => `${result.file}\0${result.fullName}`;
 /** Whether `ref` names `result`: the same file (or one ending in it) and, when given, its full
  * name, its describe path, or its own title. */
 function names(ref, result) {
@@ -162,25 +164,36 @@ export function testsDataLine(evidence, head, claims) {
     for (const result of [...all].sort((a, b) => rank(a) - rank(b))) {
         const key = testKey(result);
         const before = red.get(key);
-        if (!files.includes(result.file))
-            files.push(result.file);
+        const after = green.get(key);
+        const known = files.indexOf(result.file);
         const entry = {
-            file: files.indexOf(result.file),
+            file: known >= 0 ? known : files.length,
             name: result.name,
             red: before?.status ?? null,
-            green: green.get(key)?.status ?? null,
+            green: after?.status ?? null,
         };
         const title = result.path?.at(-1);
         if (title && title !== result.name)
             entry.title = title;
-        const message = before?.status === 'failed' ? before.message : green.get(key)?.message;
+        // A test failing on the head is shown with the head's own failure, never the base's.
+        const message = after?.status === 'failed' ? after.message : before?.message;
         if (message)
             entry.message = message.slice(0, MAX_MESSAGE_CHARS);
+        // Measured as written, escapes included, and a file joins the table only with a test kept.
+        const candidate = {
+            ...stored,
+            files: known >= 0 ? files : [...files, result.file],
+            tests: [...stored.tests, entry],
+        };
         if (stored.tests.length >= MAX_STORED_TESTS ||
-            JSON.stringify(stored).length + JSON.stringify(entry).length > MAX_STORED_CHARS)
+            // Headroom for `omitted`, which later omissions can still grow by a digit or two.
+            commentLine(TESTS_OPEN, candidate).length > MAX_STORED_CHARS - 16) {
             stored.omitted += 1;
-        else
-            stored.tests.push(entry);
+            continue;
+        }
+        if (known < 0)
+            files.push(result.file);
+        stored.tests.push(entry);
     }
     return commentLine(TESTS_OPEN, stored);
 }
@@ -213,14 +226,15 @@ function testLines(claim, data, compact) {
         return [`⚪ **Tests** · not checked by devkit: ${why}`];
     }
     const tests = stored.tests.map((test) => ({ ...test, path: stored.files[test.file] ?? '' }));
-    const matched = new Map();
+    // Each stored entry is its own test: two may share a bounded name, never an entry.
+    const matched = new Set();
     const unmatched = [];
     for (const ref of claim.tests) {
         const hits = tests.filter((test) => names(ref, { file: test.path, name: test.name, title: test.title }));
         if (!hits.length)
             unmatched.push(ref);
         for (const hit of hits)
-            matched.set(`${hit.path}\0${hit.name}`, hit);
+            matched.add(hit);
     }
     const all = [...matched.values()];
     const notLoaded = (test) => test.red === null &&
