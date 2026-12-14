@@ -159,6 +159,41 @@ describe.runIf(browserReady)('machine capture (headless browser)', () => {
     expect(threw.result.error).toBe('own error');
   }, 90_000);
 
+  it("keeps each step's number, whole title and claims on its still, and none on a shot", async () => {
+    const root = repo();
+    const title = 'Pick the "tile" shape: logo & name, side by side at every width';
+    const body = `${OPEN}\nawait shot('extra');\n${stepOf(title, '', ", { claim: ['C2', 'C10', 'C2'] }")}`;
+    const { evidence, result } = await capture(root, flowFile(root, 'claims', body));
+    expect(result.error).toBeUndefined();
+    expect(readManifest(evidence).map(({ file, step }) => ({ file, step }))).toEqual([
+      { file: 'claims.webm', step: undefined },
+      {
+        file: 'claims.step1-open-the-page.png',
+        step: { number: 1, title: 'Open the page', claims: [] },
+      },
+      { file: 'claims.extra.png', step: undefined },
+      {
+        file: 'claims.step2-pick-the-tile-shape-logo-name-side-by-si.png',
+        step: { number: 2, title, claims: ['C2', 'C10'] },
+      },
+    ]);
+  }, 60_000);
+
+  it('fails a step whose claim is not a claim id, before the step runs', async () => {
+    const root = repo();
+    const body = `${OPEN}\n${stepOf('Mislabelled', "throw new Error('ran');", ", { claim: 'claim one' }")}`;
+    const { result } = await capture(root, flowFile(root, 'badclaim', body));
+    expect(result.passed).toBe(false);
+    expect(result.error).toBe(
+      'step claim "claim one" is not a claim id: use the C<n> of the "### C<n> · …" heading in the PR body this step shows',
+    );
+    // A nested list reads as "C2" when coerced to text, so a regex alone would let it into the manifest.
+    const nested = `${OPEN}\n${stepOf('Nested', '', ", { claim: ['C1', ['C2']] }")}`;
+    const deep = await capture(root, flowFile(root, 'nested', nested));
+    expect(deep.result.error).toMatch(/^step claim \["C2"\] is not a claim id/);
+    expect(readManifest(deep.evidence).flatMap(({ step }) => step?.claims ?? [])).toEqual([]);
+  }, 90_000);
+
   it('numbers steps a flow starts together apart, in caption and still alike', async () => {
     const root = repo();
     const body = `await page.goto(url);\nawait Promise.all([step('A', async () => {}), step('B', async () => {})]);`;

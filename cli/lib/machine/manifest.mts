@@ -9,6 +9,18 @@ import { withIndexCopy } from '../../../gate-engine/ratchets/commit-index.mts';
 import { withProcessLock } from '../../../gate-engine/judge/process/process-lock.mts';
 import { writeFileAtomic } from '../atomic-write.mts';
 
+/** A PR claim's id, the `C<n>` of its `### C<n> · …` heading in the PR body. */
+export const claimIdSchema = z.string().regex(/^C[1-9]\d{0,2}$/);
+
+/** The step a still was taken at: its number, its title as the flow wrote it (a file name keeps only a
+ * slug of it), and the PR claims the flow says it shows. */
+const stepSchema = z.strictObject({
+  number: z.number().int().positive(),
+  title: z.string(),
+  claims: z.array(claimIdSchema),
+});
+export type StepFacts = z.infer<typeof stepSchema>;
+
 const entrySchema = z.strictObject({
   file: z.string().min(1),
   kind: z.enum(['video', 'screenshot']),
@@ -20,6 +32,8 @@ const entrySchema = z.strictObject({
   sha256: z.string(),
   bytes: z.number().int().nonnegative(),
   capturedAt: z.string(),
+  /** Absent on a video, a `shot()` still, and every still recorded before steps were kept. */
+  step: stepSchema.optional(),
 });
 export type EvidenceEntry = z.infer<typeof entrySchema>;
 
@@ -55,6 +69,7 @@ export const shotFile = (flow: string, name: string): string => `${flow}.${name}
 export interface CapturedFile {
   file: string;
   kind: EvidenceEntry['kind'];
+  step?: StepFacts;
 }
 
 /** Replace `flow`'s entries (and delete its old files) with entries for those of `files` still on
@@ -69,7 +84,7 @@ export function recordFlow(
   return withManifestLock(dir, () => {
     const entries = files
       .filter(({ file }) => existsSync(join(dir, file)))
-      .map(({ file, kind }) => entryFor(dir, file, { ...facts, kind, flow }));
+      .map(({ file, kind, step }) => entryFor(dir, file, { ...facts, kind, flow, step }));
     const previous = readManifest(dir);
     const current = new Set(entries.map((entry) => entry.file));
     for (const old of previous)
@@ -122,7 +137,12 @@ export function provenance(root: string): Provenance {
 export function entryFor(
   dir: string,
   file: string,
-  facts: Provenance & { kind: EvidenceEntry['kind']; flow: string; passed: boolean },
+  facts: Provenance & {
+    kind: EvidenceEntry['kind'];
+    flow: string;
+    passed: boolean;
+    step?: StepFacts;
+  },
 ): EvidenceEntry {
   const bytes = readFileSync(join(dir, file));
   return {
