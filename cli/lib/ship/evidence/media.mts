@@ -1,7 +1,15 @@
 /** The QA-capture section of the evidence block: what `devkit machine run` recorded, the apt part of
  * it uploaded to GitHub through `gh --attach`, and why anything else was left out. */
 import { type EvidenceEntry } from '../../machine/manifest.mts';
-import { details, sectionBegin, sectionEnd, sectionOf, withSection } from './block.mts';
+import {
+  counted,
+  details,
+  plain,
+  sectionBegin,
+  sectionEnd,
+  sectionOf,
+  withSection,
+} from './block.mts';
 
 export const QA_BEGIN = sectionBegin('qa');
 export const QA_END = sectionEnd('qa');
@@ -88,22 +96,73 @@ export function planMedia(
   return { picks, notes };
 }
 
-function provenanceLine(entry: EvidenceEntry): string {
+/** A flow's captures come from one run, so its provenance is said once, above them. */
+function flowLine(entry: EvidenceEntry): string {
   const head = `HEAD \`${entry.sourceHead.slice(0, 12)}\`${entry.dirty ? ' + uncommitted changes' : ''}`;
+  return `**${entry.flow}** · ran the code this PR ships · ${head} · flow passed`;
+}
+
+/** A still's file less the `<flow>.` prefix `devkit machine run` names it with. */
+const ownName = (entry: EvidenceEntry): string =>
+  entry.file.startsWith(`${entry.flow}.`) ? entry.file.slice(entry.flow.length + 1) : entry.file;
+
+/** A step's still file after its `<flow>.` prefix: `step<n>-<slug of its title>.png`. */
+const STEP_FILE = /^step(\d+)-([a-z0-9-]*)\.png$/;
+
+/** A still's step, from the manifest; a still recorded before steps were kept has only the slug its
+ * file name holds. */
+function stepOf(entry: EvidenceEntry): EvidenceEntry['step'] {
+  if (entry.step) return entry.step;
+  const slugged = STEP_FILE.exec(ownName(entry));
+  if (!slugged) return undefined;
+  return { number: Number(slugged[1]), title: slugged[2].replaceAll('-', ' ').trim(), claims: [] };
+}
+
+/** A `shot('name')` still's name, from its `<flow>.<name>.png` file. */
+const shotName = (entry: EvidenceEntry): string => ownName(entry).replace(/\.png$/, '');
+
+/** Flow-written text inside bold: no tag, no emphasis or code span of its own, nothing a reader of
+ * this section takes for a sha cell. */
+const inline = (text: string): string => plain(text).replace(/[\\`*_[\]~]/g, '\\$&');
+
+const claimTags = (claims: readonly string[]): string =>
+  claims.length ? ` · shows ${claims.map((id) => `\`${id}\``).join(', ')}` : '';
+
+/** What a capture is: the video, a numbered step with its title and claims, or a named still. */
+function captureLabel(entry: EvidenceEntry): string {
+  if (entry.kind === 'video') return '**Video**';
+  const step = stepOf(entry);
+  if (!step) return `**Still · ${inline(shotName(entry))}**`;
+  // An empty title would leave `**Step 1 · **`, which GitHub prints with its asterisks.
+  const title = inline(step.title);
+  return `**Step ${step.number}${title ? ` · ${title}` : ''}**${claimTags(step.claims)}`;
+}
+
+/** One capture's line; its sha cell is how a re-ship finds the URL on the next line. */
+function captureLine(entry: EvidenceEntry): string {
   const size = `${Math.max(1, Math.round(entry.bytes / 1024))} KB`;
-  return `**${entry.flow}** · ${entry.kind} · ${size} · sha \`${shortSha(entry)}\` · ran the code this PR ships · ${head} · flow passed`;
+  return `${captureLabel(entry)} · sha \`${shortSha(entry)}\` · ${size}`;
+}
+
+/** The alt text names the flow and the capture, and holds no bracket gh's ref rewrite would trip on. */
+function altText(entry: EvidenceEntry): string {
+  if (entry.kind === 'video') return `${entry.flow} video`;
+  const step = stepOf(entry);
+  return step ? `${entry.flow} step ${step.number}` : `${entry.flow} ${shotName(entry)}`;
 }
 
 /** An uploaded video is a bare URL on its own line, the form gh writes and GitHub plays inline; an
  * image, or a file gh has yet to upload, is markdown image syntax gh can rewrite in place. */
 const mediaLine = (entry: EvidenceEntry, ref: string): string =>
-  entry.kind === 'video' && ATTACHMENT.test(ref) ? ref : `![${entry.flow} ${entry.kind}](${ref})`;
+  entry.kind === 'video' && ATTACHMENT.test(ref) ? ref : `![${altText(entry)}](${ref})`;
 
 /** The section; `refs` maps a short sha to its uploaded URL, or to the local path gh will upload. */
 export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, string>): string {
   const shown = plan.picks.filter((entry) => refs.has(shortSha(entry)));
-  const media = shown.flatMap((entry) => [
-    provenanceLine(entry),
+  // Picks arrive flow by flow, so a flow's line opens the run of its captures.
+  const media = shown.flatMap((entry, at) => [
+    ...(at === 0 || shown[at - 1].flow !== entry.flow ? [flowLine(entry), ''] : []),
+    captureLine(entry),
     '',
     mediaLine(entry, refs.get(shortSha(entry)) ?? ''),
     '',
@@ -124,8 +183,16 @@ export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, strin
 function qaSummary(shown: EvidenceEntry[]): string {
   if (!shown.length) return '⚠️ <b>QA capture</b> · nothing attached';
   const flows = new Set(shown.map((entry) => entry.flow)).size;
-  const kinds = [...new Set(shown.map((entry) => entry.kind))].join(' + ');
-  return `🎬 <b>QA capture</b> · ${flows} flow${flows === 1 ? '' : 's'} passed · ${kinds}`;
+  const videos = shown.filter((entry) => entry.kind === 'video').length;
+  const kinds = [
+    ...(videos ? [counted(videos, 'video')] : []),
+    ...(shown.length > videos ? [counted(shown.length - videos, 'still')] : []),
+  ].join(' + ');
+  const claims = [...new Set(shown.flatMap((entry) => stepOf(entry)?.claims ?? []))].sort(
+    (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
+  );
+  const shows = claims.length ? ` · shows ${claims.join(', ')}` : '';
+  return `🎬 <b>QA capture</b> · ${counted(flows, 'flow')} passed · ${kinds}${shows}`;
 }
 
 export const qaSectionOf = (body: string): string | null => sectionOf('qa', body);

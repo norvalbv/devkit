@@ -158,7 +158,7 @@ describe('ship attaches the QA capture to the PR', () => {
     expect(body).toContain('<b>QA capture</b>');
     expect(body).toMatch(/^https:\/\/github\.com\/user-attachments\/assets\/\w+webm$/m);
     expect(body).toMatch(
-      /!\[click screenshot\]\(https:\/\/github\.com\/user-attachments\/assets\/\w+png\)/,
+      /!\[click final\]\(https:\/\/github\.com\/user-attachments\/assets\/\w+png\)/,
     );
     expect(body).not.toContain('./');
     const uploads = JSON.parse(readFileSync(join(evidenceDir(root), 'uploads.json'), 'utf8'));
@@ -228,7 +228,7 @@ describe('ship attaches the QA capture to the PR', () => {
     captured(root, git(root, ['rev-parse', 'HEAD^{tree}']), '_login');
     publishMedia(args(root, head));
     expect(read().attachCalls).toBe(1);
-    expect(read().body).toContain('**_login** · video');
+    expect(read().body).toContain('**_login** · ran the code this PR ships');
   });
 
   it('names a capture whose file changed after it was recorded instead of uploading it', () => {

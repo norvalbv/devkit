@@ -11,10 +11,12 @@ import { errorMessage } from '../ship/review/shared/common.mts';
 import { type Box, boxOutput, screenshot, startRecording, stopRecording } from './box.mts';
 import {
   type CapturedFile,
+  claimIdSchema,
   type EvidenceEntry,
   provenance,
   recordFlow,
   shotFile,
+  type StepFacts,
 } from './manifest.mts';
 
 export const VIEWPORT = { width: 1280, height: 720 };
@@ -38,6 +40,9 @@ export interface StepOptions {
   /** `outline` (the default) boxes `focus`; `dim` darkens the rest and leaves it untouched, for a
    * step whose subject is the element's own border, ring or shadow. */
   mark?: 'outline' | 'dim';
+  /** The PR claim(s) this step shows: the `C1` of a `### C1 · …` heading in the PR body. The QA
+   * section tags the step's still with them. */
+  claim?: string | readonly string[];
 }
 
 /** What a flow module's default export is called with. `exec` runs a command in the full mode's
@@ -71,6 +76,19 @@ const SHOT_NAME = /^[A-Za-z0-9_-]+$/;
 const STEP_SHOT = /^step\d+-/;
 const NO_STEP =
   'the flow called no step(): wrap each thing a reviewer must see in `await step("what happens", async () => { … })`';
+
+/** A step's claims, refused before the step runs when one is not a claim id. */
+function claimIds(claim: StepOptions['claim']): string[] {
+  // A flow is plain JS, so `claim` may hold anything: a nested list or an object whose text reads like
+  // an id is refused too, since manifest.json could no longer be read with it in.
+  const ids = [claim ?? []].flat();
+  const bad = ids.findIndex((id) => !claimIdSchema.safeParse(id).success);
+  if (bad >= 0)
+    throw new Error(
+      `step claim ${JSON.stringify(ids[bad]) ?? String(ids[bad])} is not a claim id: use the C<n> of the "### C<n> · …" heading in the PR body this step shows`,
+    );
+  return [...new Set(ids)];
+}
 
 interface Opened {
   page: Page;
@@ -333,10 +351,10 @@ export async function runFlow(input: RunInput): Promise<RunResult> {
   const recorder = box
     ? boxRecorder(box, evidence, flow)
     : pageRecorder(page, evidence, flow, pace);
-  const still = async (name: string) => {
+  const still = async (name: string, step?: StepFacts) => {
     const file = shotFile(flow, name);
     await recorder.shot(file);
-    if (!files.some((entry) => entry.file === file)) files.push({ file, kind: 'screenshot' });
+    if (!files.some((entry) => entry.file === file)) files.push({ file, kind: 'screenshot', step });
   };
   const shot = async (name: string) => {
     if (!SHOT_NAME.test(name))
@@ -348,6 +366,7 @@ export async function runFlow(input: RunInput): Promise<RunResult> {
   const notes = narration(page);
   let steps = 0;
   const step: FlowContext['step'] = async (title, act, options) => {
+    const claims = claimIds(options?.claim);
     // Fixed here: steps a flow starts together must not share the counter's later value.
     const number = (steps += 1);
     const label = `${number} · ${title}`;
@@ -363,6 +382,7 @@ export async function runFlow(input: RunInput): Promise<RunResult> {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .slice(0, 40)}`,
+      { number, title, claims },
     );
     await notes.remove(marked?.overlay);
   };

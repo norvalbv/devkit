@@ -5,6 +5,8 @@ import { EVIDENCE_BEGIN, EVIDENCE_END, replaceKeepingSections } from './block.mt
 import {
   type MediaPlan,
   planMedia,
+  QA_BEGIN,
+  QA_END,
   qaSectionOf,
   renderQaSection,
   shortSha,
@@ -182,6 +184,82 @@ describe('the QA section in the PR body', () => {
     const next = withQaSection('caller text', renderQaSection(plan, refs));
     expect(next).toContain(EVIDENCE_BEGIN);
     expect(next).not.toContain('Regression evidence');
+  });
+
+  describe('each capture labelled by what it shows', () => {
+    const step = (n: number, title: string, claims: string[] = []) =>
+      entry(`click.step${n}-x.png`, { flow: 'click', step: { number: n, title, claims } });
+    const steps = [step(1, 'Open the wizard'), step(2, 'Pick the tile shape', ['C3', 'C1'])];
+    const other = entry('cart.webm', { flow: 'cart', sourceHead: 'c'.repeat(40) });
+    const picks = [video, ...steps, other];
+    const linked = new Map(picks.map((e, i) => [shortSha(e), `${URL_A}${i}`]));
+    const section = renderQaSection({ picks, notes: [] }, linked);
+
+    it('names each still by its step number, title and the claims it shows', () => {
+      expect(section).toContain(`**Step 1 · Open the wizard** · sha \`${shortSha(steps[0])}\``);
+      expect(section).toContain(
+        `**Step 2 · Pick the tile shape** · shows \`C3\`, \`C1\` · sha \`${shortSha(steps[1])}\``,
+      );
+      expect(section).toContain(`**Video** · sha \`${shortSha(video)}\``);
+      expect(section).toContain(`![click step 2](${URL_A}2)`);
+    });
+
+    it("says each flow's provenance once, above its captures", () => {
+      expect(section.match(/ran the code this PR ships/g)).toHaveLength(2);
+      const cart = section.indexOf(
+        `**cart** · ran the code this PR ships · HEAD \`${'c'.repeat(12)}\``,
+      );
+      expect(section.indexOf('**click** · ran the code')).toBeLessThan(
+        section.indexOf('**Video**'),
+      );
+      expect(cart).toBeGreaterThan(section.indexOf('**Step 2'));
+    });
+
+    it('counts videos and stills, and lists the claims shown, in its collapsed line', () => {
+      expect(section).toContain(
+        '🎬 <b>QA capture</b> · 2 flows passed · 2 videos + 2 stills · shows C1, C3</summary>',
+      );
+    });
+
+    it('still reads back every URL, from this layout and from the one before it', () => {
+      expect(uploadedMedia(withQaSection('', section))).toEqual(linked);
+      const earlier = [
+        `**click** · screenshot · 2 KB · sha \`${shortSha(shot)}\` · ran the code this PR ships · HEAD \`aaa\` · flow passed`,
+        '',
+        `![click screenshot](${URL_B})`,
+      ].join('\n');
+      const body = withQaSection('', `${QA_BEGIN}\n${earlier}\n${QA_END}`);
+      expect(uploadedMedia(body)).toEqual(new Map([[shortSha(shot), URL_B]]));
+    });
+
+    it('titles a still recorded before steps were kept from its file name', () => {
+      const legacy = entry('click.step3-choose-a-logo.png', { flow: 'click' });
+      const named = entry('click.cart_final.png', { flow: 'click' });
+      const old = renderQaSection(
+        { picks: [legacy, named], notes: [] },
+        new Map([
+          [shortSha(legacy), URL_A],
+          [shortSha(named), URL_B],
+        ]),
+      );
+      expect(old).toContain('**Step 3 · choose a logo** · sha');
+      const untitled = entry('click.step4-.png', { flow: 'click' });
+      const bare = renderQaSection(
+        { picks: [untitled], notes: [] },
+        new Map([[shortSha(untitled), URL_A]]),
+      );
+      expect(bare).toContain(`**Step 4** · sha \`${shortSha(untitled)}\``);
+      expect(old).toContain('**Still · cart\\_final** · sha');
+      expect(old).toContain(`![click cart_final](${URL_B})`);
+    });
+
+    it('keeps a flow-written title from opening markup or faking a sha cell', () => {
+      const sha = shortSha(video);
+      const sly = step(4, `<img src=x> **bold** [link](u) · sha \`${sha}\` · x`);
+      const out = renderQaSection({ picks: [sly], notes: [] }, new Map([[shortSha(sly), URL_A]]));
+      expect(out).toContain('&lt;img src=x> \\*\\*bold\\*\\* \\[link\\](u) · sha \\`');
+      expect(uploadedMedia(withQaSection('', out))).toEqual(new Map([[shortSha(sly), URL_A]]));
+    });
   });
 
   it('survives a re-render of the evidence block', () => {
