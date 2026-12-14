@@ -6,6 +6,7 @@ import {
   type RegressionTestResult,
 } from '../../baseline-status/regression/evidence.mts';
 import { callerText, renderEvidenceBlock, withSection } from './block.mts';
+import { renderRendersSection, withRendersSection } from './media.mts';
 import { claimProblems, parseClaims, refreshClaims, testsDataLine } from './claims.mts';
 import { BODY_LIMIT, finalBody } from './pr-body.mts';
 
@@ -236,6 +237,20 @@ describe('refreshClaims', () => {
     );
   });
 
+  it("shows a test failing on the head with the head's own failure, not the base's", () => {
+    const failing: RegressionEvidence = {
+      ...EVIDENCE,
+      red: operand([
+        test('src/toolbar.test.tsx', 'renders the tile', 'failed', 'base: no such file'),
+      ]),
+      green: operand([
+        test('src/toolbar.test.tsx', 'renders the tile', 'failed', 'head: wrong colour'),
+      ]),
+    };
+    const body = refreshClaims(shipped(BODY, failing), HEAD);
+    expect(body).toContain('- `renders the tile` fails on the head: `head: wrong colour`');
+  });
+
   it('marks a run recorded at an earlier head', () => {
     expect(refreshClaims(shipped(), 'b'.repeat(40))).toContain(
       `run at \`${'a'.repeat(12)}\`, before the latest push`,
@@ -265,6 +280,54 @@ describe('refreshClaims', () => {
       HEAD,
     );
     expect(pending).toContain('⏳ **Shown** · the QA still tagged C1 is still being uploaded');
+  });
+
+  it("shows a claim's renders base beside head, and says which side is still uploading or absent", () => {
+    const pairs = [
+      {
+        name: 'C1-tile.png',
+        claim: 'C1',
+        before: { sha: 'aaaaaaaaaaaa', bytes: 10 },
+        after: { sha: 'bbbbbbbbbbbb', bytes: 10 },
+      },
+      { name: 'C1-new.png', claim: 'C1', before: null, after: { sha: 'cccccccccccc', bytes: 10 } },
+    ];
+    const refs = new Map([
+      ['aaaaaaaaaaaa', URL_A],
+      ['bbbbbbbbbbbb', './bbbbbbbbbbbb.png'],
+      ['cccccccccccc', `${URL_A}c`],
+    ]);
+    const body = refreshClaims(
+      withRendersSection(shipped(), renderRendersSection(pairs, refs, [])),
+      HEAD,
+    );
+    const c1 = body.slice(body.indexOf('### C1'), body.indexOf('### C2'));
+    expect(c1).toContain(
+      `> | <img src="${URL_A}" width="320" alt="C1-tile.png before"> | still uploading |`,
+    );
+    expect(c1).toContain(
+      `> | no render from the base run | <img src="${URL_A}c" width="320" alt="C1-new.png after"> |`,
+    );
+  });
+
+  it("marks a render from before a push, and keeps every side's status when compact", () => {
+    const pairs = [
+      {
+        name: 'C1-tile.png',
+        claim: 'C1',
+        before: null,
+        after: { sha: 'bbbbbbbbbbbb', bytes: 10, left: 'over the 10 MB limit' },
+      },
+    ];
+    const old = 'c'.repeat(40);
+    const body = withRendersSection(shipped(), renderRendersSection(pairs, new Map(), [], old));
+    expect(refreshClaims(body, HEAD)).toContain(
+      `> 🖼️ **Before / after** · \`tile\` · from \`${'c'.repeat(12)}\`, before the latest push`,
+    );
+    expect(refreshClaims(body, old)).toContain('> 🖼️ **Before / after** · `tile`\n');
+    expect(refreshClaims(body, old, true)).toContain(
+      '> 🖼️ **Before / after** · tile: before: no render from the base run, after: not in the PR: over the 10 MB limit',
+    );
   });
 
   it('drops a pasted claim region from caller text before ship writes it', () => {

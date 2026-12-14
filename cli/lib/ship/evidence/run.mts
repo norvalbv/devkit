@@ -49,7 +49,8 @@ import {
 } from './config.mts';
 import { type EvidenceOutcome, inconclusive, notRun, outcomeFromRegression } from './outcome.mts';
 import { finalBody, publishBody, type PublishResult, readPull } from './pr-body.mts';
-import { publishMedia, withPrEvidenceLock } from './publish-media.mts';
+import { publishMedia, publishRenders, withPrEvidenceLock } from './publish-media.mts';
+import { handOffRenders, rendersHandoff } from './renders/handoff.mts';
 import { buildRedCommit, classifyChange, prBase, treeOf } from './red-ref.mts';
 import { reviewerNotes, upsertNotes } from './reviewer-notes.mts';
 import { withUiItem } from './ui-item.mts';
@@ -298,6 +299,17 @@ export async function publish(args: PublishArgs): Promise<Published | null> {
     `evidence: ${status}${reason ? ` (${reason})` : ''}: ${detail} [PR body ${result}${edit}]`,
   );
   const { outcome, tests } = produced;
+  // The renders step uploads these after the evidence dir is gone; it is not this step's to wait on.
+  const dir = produced.evidenceDir;
+  if (dir && result === 'written') {
+    // Under the PR lock the renders step reads it under, so a later capture never swaps it mid-read.
+    const handOff = () => handOffRenders(dir, rendersHandoff(cwd, repo, pr, head));
+    try {
+      withPrEvidenceLock(cwd, { repo, pr }, handOff, LOCK_WAIT_MS);
+    } catch (error) {
+      console.error(`evidence: the claim renders were not handed off: ${errorMessage(error)}`);
+    }
+  }
   keepEvidence(produced.evidenceDir, args.keepIn, status === 'captured');
   return { outcome, tests, publish: result, verdict: verdict?.verdict?.verdict ?? null };
 }
@@ -419,6 +431,16 @@ async function main(argv: string[]): Promise<void> {
     withPrEvidenceLock(source, { repo, pr }, media, LOCK_WAIT_MS);
     return;
   }
+  if (command === 'publish-renders') {
+    const [cwd, repo, pr, head] = ['cwd', 'repo', 'pr', 'head'].map((name) =>
+      required(values, name),
+    );
+    const handoff = rendersHandoff(cwd, repo, pr, head);
+    const publishing = () => publishRenders({ repo, pr, head, handoff });
+    const said = withPrEvidenceLock(cwd, { repo, pr }, publishing, LOCK_WAIT_MS);
+    for (const line of said) console.error(`evidence: renders: ${line}`);
+    return;
+  }
   if (command === 'notes') {
     const [repo, pr, head] = ['repo', 'pr', 'head'].map((name) => required(values, name));
     if (resolveGuardConfig(values.cwd ?? process.cwd()).review.prNotes !== false)
@@ -427,7 +449,7 @@ async function main(argv: string[]): Promise<void> {
   }
   if (command !== 'publish')
     throw new Error(
-      'usage: run.mts budget <dir> | publish … | publish-media … | notes … | body … | claims-check … | ui-item …',
+      'usage: run.mts budget <dir> | publish … | publish-media … | publish-renders … | notes … | body … | claims-check … | ui-item …',
     );
   // The step's start, from the shell, so a fallback run after a killed one times the whole step.
   const started = Number(values.started) * 1000;

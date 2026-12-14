@@ -2,11 +2,15 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +19,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { evidenceDir } from '../lib/machine/manifest.mts';
 import { attachCapture } from '../lib/ship/evidence/attach.mts';
-import { publishMedia, withPrEvidenceLock } from '../lib/ship/evidence/publish-media.mts';
+import {
+  publishMedia,
+  publishRenders,
+  withPrEvidenceLock,
+} from '../lib/ship/evidence/publish-media.mts';
+import { handOffRenders, rendersHandoff } from '../lib/ship/evidence/renders/handoff.mts';
 
 const temps: string[] = [];
 const savedPath = process.env.PATH;
@@ -368,5 +377,133 @@ describe('devkit machine attach puts a capture recorded after the ship into its 
       said: expect.stringContaining('a devkit ship is publishing #7'),
     });
     expect(read().attachCalls).toBe(0);
+  });
+});
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+describe('ship uploads the claim renders its red and green runs wrote', () => {
+  /** A PR whose body makes claim C1, and a handoff dir holding the renders each run wrote. */
+  function rendered(files: [string, string, string][]) {
+    const pr = shipped();
+    const state = z.string().parse(process.env.FAKE_GH_STATE);
+    const s = stateSchema.parse(JSON.parse(readFileSync(state, 'utf8')));
+    writeFileSync(
+      state,
+      JSON.stringify({ ...s, body: '### C1 · The bar shows a tile\nNot checked: by hand\n' }),
+    );
+    const handoff = join(pr.root, 'handoff');
+    for (const [run, name, bytes] of files) {
+      mkdirSync(join(handoff, run), { recursive: true });
+      // An image render is an image by its own first bytes; text named .png is refused.
+      const png = name.endsWith('.png') && !bytes.startsWith('text:');
+      writeFileSync(
+        join(handoff, run, name),
+        png ? Buffer.concat([PNG, Buffer.from(bytes)]) : bytes,
+      );
+    }
+    return { ...pr, handoff };
+  }
+
+  it('shows each claim render base beside head under its claim, uploading them in one gh call', () => {
+    const { head, read, handoff } = rendered([
+      ['red', 'C1-tile.png', 'base pixels'],
+      ['green', 'C1-tile.png', 'head pixels'],
+      ['green', 'C1-new.png', 'new pixels'],
+      ['green', 'C9-stray.png', 'stray'],
+    ]);
+    const said = publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    const { body, attachCalls } = read();
+    expect(attachCalls).toBe(1);
+    expect(said[0]).toBe('uploaded 3 of 3 render file(s)');
+    expect(said).toContain('`C9-stray.png`: not uploaded, the PR body makes no claim C9');
+    const c1 = body.slice(body.indexOf('### C1'), body.indexOf('<!-- devkit:evidence:begin -->'));
+    const img = (alt: string) =>
+      `<img src="https://github.com/user-attachments/assets/\\w+png" width="320" alt="${alt}">`;
+    expect(c1).toContain('> 🖼️ **Before / after** · `tile`');
+    expect(c1).toMatch(
+      new RegExp(`> \\| ${img('C1-tile.png before')} \\| ${img('C1-tile.png after')} \\|`),
+    );
+    expect(c1).toContain('> | no render from the base run |');
+    expect(body).not.toContain('](./');
+    // A second run finds every file already in the PR and uploads nothing.
+    publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    expect(read().attachCalls).toBe(1);
+  });
+
+  it('never uploads a file named like an image whose bytes are not one', () => {
+    const { head, read, handoff } = rendered([['green', 'C1-secret.png', 'text: a token']]);
+    const said = publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    expect(read().attachCalls).toBe(0);
+    expect(said).toContain('`green/C1-secret.png`: not uploaded, not an image file');
+  });
+
+  it('says under the claim that an upload failed, rather than still uploading', () => {
+    const { head, read, handoff } = rendered([['green', 'C1-tile.png', 'head pixels']]);
+    const state = z.string().parse(process.env.FAKE_GH_STATE);
+    writeFileSync(state, JSON.stringify({ ...read(), failAttach: true }));
+    const said = publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    expect(said[0]).toBe('uploaded 0 of 1 render file(s)');
+    expect(read().body).toContain(
+      '| no render from the base run | not in the PR: its upload failed |',
+    );
+  });
+
+  it('reads only a private handoff dir under the git dir, and never a symlinked render in it', () => {
+    const { root, head, read, handoff } = rendered([['green', 'C1-tile.png', 'head pixels']]);
+    expect(rendersHandoff(root, 'o/r', '7', head)).toBe(
+      join(realpathSync(root), '.git', 'devkit', 'renders', `o--r-7-${head.slice(0, 12)}`),
+    );
+    writeFileSync(join(root, 'private.png'), Buffer.concat([PNG, Buffer.from('private')]));
+    symlinkSync(join(root, 'private.png'), join(handoff, 'green', 'C1-leak.png'));
+    // A directory others can write into is refused, and left for its owner to remove.
+    chmodSync(handoff, 0o777);
+    const said = publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    expect(said[0]).toMatch(/is not this user's own private directory; nothing was uploaded$/);
+    expect(existsSync(handoff)).toBe(true);
+    chmodSync(handoff, 0o700);
+    publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    expect(read().body).not.toContain('C1-leak');
+    // The publisher removes its own handoff once done, under the lock its caller holds.
+    expect(existsSync(handoff)).toBe(false);
+  });
+
+  it('never reads a render past the size limit, so one huge file cannot stop the others', () => {
+    const { root, head, read, handoff } = rendered([['green', 'C1-tile.png', 'head pixels']]);
+    const huge = join(handoff, 'green', 'C1-huge.png');
+    writeFileSync(huge, PNG);
+    truncateSync(huge, 2 ** 31 + 1);
+    const said = publishRenders({ repo: 'o/r', pr: '7', head, handoff });
+    expect(said).toContain('`green/C1-huge.png`: not uploaded, over the 10 MB limit');
+    expect(read().attachCalls).toBe(1);
+    expect(read().body).toContain('not in the PR: over the 10 MB limit');
+    // A run's oversized render reaches the handoff by its size alone, its bytes never copied.
+    const evidence = join(root, 'evidence');
+    mkdirSync(join(evidence, 'artifacts', 'green'), { recursive: true });
+    writeFileSync(join(evidence, 'artifacts', 'green', 'C1-huge.png'), PNG);
+    truncateSync(join(evidence, 'artifacts', 'green', 'C1-huge.png'), 11 * 1024 * 1024);
+    const again = join(root, 'handoff-huge');
+    handOffRenders(evidence, again);
+    const copied = readFileSync(join(again, 'green', 'C1-huge.png'));
+    expect([copied.length, copied.subarray(0, 4).equals(PNG.subarray(0, 4))]).toEqual([
+      11 * 1024 * 1024,
+      false,
+    ]);
+  });
+
+  it('never follows a symlink a run left in its artifacts dir', () => {
+    const { root, head, read, handoff } = rendered([['green', 'C1-tile.png', 'head pixels']]);
+    writeFileSync(join(root, 'secret.txt'), 'do not upload');
+    symlinkSync(join(root, 'secret.txt'), join(handoff, 'green', 'C1-leak.png'));
+    const evidence = join(root, 'evidence');
+    mkdirSync(join(evidence, 'artifacts', 'green'), { recursive: true });
+    for (const name of ['C1-tile.png', 'C1-leak.png'])
+      cpSync(join(handoff, 'green', name), join(evidence, 'artifacts', 'green', name), {
+        verbatimSymlinks: true,
+      });
+    const again = join(root, 'handoff-2');
+    expect(handOffRenders(evidence, again)).toBe(1);
+    publishRenders({ repo: 'o/r', pr: '7', head, handoff: again });
+    expect(read().body).not.toContain('C1-leak');
   });
 });

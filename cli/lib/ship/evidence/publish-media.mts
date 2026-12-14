@@ -4,8 +4,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -15,20 +17,30 @@ import { dirname, extname, join } from 'node:path';
 import { z } from 'zod';
 import { resolveGuardConfig } from '../../../../gate-engine/config.mts';
 import { uiPathReason } from '../../../../gate-engine/ui-evidence/check.mts';
-import { sha256 } from '../../fs-helpers.mts';
+import { isImageFile } from '../../baseline-status/regression/artifacts.mts';
+import { digest, sha256 } from '../../fs-helpers.mts';
 import { readMachineConfig } from '../../machine/config.mts';
 import { type EvidenceEntry, evidenceDir, readManifest } from '../../machine/manifest.mts';
 import { withProcessLock } from '../../../../gate-engine/judge/process/process-lock.mts';
+import { sectionOf, withoutClaimRegions } from './block.mts';
+import { parseClaims } from './claims.mts';
 import {
   type Ineligible,
   type MediaPlan,
+  mediaUrls,
   planMedia,
+  RENDER_FILE,
+  RENDERS,
+  type RenderPair,
   renderQaSection,
+  renderRendersSection,
   shortSha,
   uploadedMedia,
   withQaSection,
+  withRendersSection,
 } from './media.mts';
 import { finalBody, readPull, writeBody, writeBodyAttaching } from './pr-body.mts';
+import { commonDir, ownDir, plainEntry, RENDER_CAP } from './renders/handoff.mts';
 
 export interface MediaArgs {
   source: string;
@@ -59,12 +71,8 @@ export function withPrEvidenceLock<T>(
   fn: () => T,
   waitMs: number,
 ): T {
-  const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
-    cwd: checkout,
-    encoding: 'utf8',
-  }).trim();
   const lock = join(
-    common,
+    commonDir(checkout),
     'devkit',
     'pr-evidence',
     `${target.repo.replace('/', '--')}-${target.pr}`,
@@ -296,6 +304,150 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
     const attached = fresh.filter((entry) => !failed.includes(entry)).map((e) => e.file);
     const notes = [...plan.notes, ...failed.map(uploadFailed)];
     return { attached, present, missing: [...result.missing, ...failed.map((e) => e.file)], notes };
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+// Claim renders: images a capture's red and green runs wrote, uploaded by a step of their own so a
+// slow upload can never push the regression step past its bound.
+
+const MAX_RENDER_FILES = 12;
+
+interface RenderFile {
+  path: string;
+  sha: string;
+  bytes: number;
+}
+
+const claimNumber = (name: string): number => Number(RENDER_FILE.exec(name)?.[1].slice(1) ?? 0);
+
+/** The pairs this PR shows, the distinct files they need, and why anything was left out: a render
+ * whose claim the body does not make, a file over the size limit, or one past the file limit. */
+function planRenders(handoff: string, claims: ReadonlySet<string>) {
+  const notes: string[] = [];
+  const files = new Map<string, RenderFile>();
+  const side = (run: string, name: string): RenderPair['before'] => {
+    const path = join(handoff, run, name);
+    if (!plainEntry(path, 'file')) return null;
+    const bytes = lstatSync(path).size;
+    // An oversized file is never read: it is named by its size, and never uploaded.
+    const over = bytes > RENDER_CAP;
+    const sha = (over ? digest(`${run}/${name}:${bytes}`) : sha256(path)).slice(0, 12);
+    const left = over
+      ? 'over the 10 MB limit'
+      : !isImageFile(path)
+        ? 'not an image file'
+        : !files.has(sha) && files.size >= MAX_RENDER_FILES
+          ? `over ${MAX_RENDER_FILES} files`
+          : null;
+    // A file left out still has a side, saying why, so its claim never reads it as never written.
+    if (left) {
+      notes.push(`\`${run}/${name}\`: not uploaded, ${left}`);
+      return { sha, bytes, left };
+    }
+    files.set(sha, { path, sha, bytes });
+    return { sha, bytes };
+  };
+  const names = [
+    ...new Set(
+      ['red', 'green'].flatMap((run) =>
+        plainEntry(join(handoff, run), 'dir') ? readdirSync(join(handoff, run)) : [],
+      ),
+    ),
+  ].sort((a, b) => claimNumber(a) - claimNumber(b) || a.localeCompare(b));
+  const pairs: RenderPair[] = [];
+  for (const name of names) {
+    const claim = RENDER_FILE.exec(name)?.[1];
+    if (!claim) continue;
+    if (!claims.has(claim)) {
+      notes.push(`\`${name}\`: not uploaded, the PR body makes no claim ${claim}`);
+      continue;
+    }
+    const before = side('red', name);
+    const after = side('green', name);
+    if (before || after) pairs.push({ name, claim, before, after });
+  }
+  return { pairs, files: [...files.values()], notes };
+}
+
+export interface RenderArgs {
+  repo: string;
+  pr: string;
+  head: string;
+  handoff: string;
+}
+
+/** Put the handed-off renders in the PR's renders section, uploading the files GitHub lacks in one
+ * gh call; returns what happened, one line each. A failed upload is named, never retried here. */
+export function publishRenders(args: RenderArgs): string[] {
+  const { handoff } = args;
+  if (!existsSync(handoff)) return [];
+  if (!ownDir(handoff))
+    return [`${handoff} is not this user's own private directory; nothing was uploaded`];
+  // Removed by the publisher, under the PR lock its caller holds, so a caller that did not get the
+  // lock never touches the files another run is uploading.
+  try {
+    return uploadRenders(args);
+  } finally {
+    rmSync(handoff, { recursive: true, force: true });
+  }
+}
+
+function uploadRenders({ repo, pr, head, handoff }: RenderArgs): string[] {
+  const pull = readPull(repo, pr);
+  if (pull.headRefOid !== head) return ['the PR head moved; the renders were not uploaded'];
+  const claims = new Set(parseClaims(withoutClaimRegions(pull.body)).map((claim) => claim.id));
+  const { pairs, files, notes } = planRenders(handoff, claims);
+  if (!pairs.length && !notes.length) return [];
+  const existing = mediaUrls(sectionOf(RENDERS, pull.body));
+  const fresh = files.filter((file) => !existing.has(file.sha));
+  // A side whose file did not reach the PR says why, so its claim never reads it as pending.
+  const marked = (missing: ReadonlySet<string>, why: string): RenderPair[] =>
+    pairs.map((pair) => {
+      const mark = (side: RenderPair['before']) =>
+        side && !side.left && missing.has(side.sha) ? { ...side, left: why } : side;
+      return { ...pair, before: mark(pair.before), after: mark(pair.after) };
+    });
+  const section = (refs: ReadonlyMap<string, string>, extra: string[] = [], shown = pairs) =>
+    renderRendersSection(shown, refs, [...notes, ...extra], head);
+  if (!fresh.length || !ghCanAttach()) {
+    const unsent = fresh.length
+      ? ['the renders need gh 2.99 or newer (`gh pr edit --attach`)']
+      : [];
+    const shown = marked(new Set(fresh.map((file) => file.sha)), 'it needs gh 2.99 or newer');
+    const body = finalBody(withRendersSection(pull.body, section(existing, unsent, shown)), head);
+    if (body !== pull.body) writeBody(repo, pr, body);
+    return [...notes, ...unsent];
+  }
+  const staging = mkdtempSync(join(tmpdir(), 'devkit-renders-'));
+  try {
+    const refs = new Map(existing);
+    const names = fresh.map((file) => {
+      const name = `${file.sha}${extname(file.path)}`;
+      copyFileSync(file.path, join(staging, name));
+      refs.set(file.sha, `./${name}`);
+      return name;
+    });
+    const latest = readPull(repo, pr);
+    if (latest.headRefOid !== head) return ['the PR head moved; the renders were not uploaded'];
+    writeFileSync(
+      join(staging, 'body.md'),
+      finalBody(withRendersSection(latest.body, section(refs)), head),
+    );
+    writeBodyAttaching(repo, pr, staging, names);
+    const after = readPull(repo, pr);
+    const urls = mediaUrls(sectionOf(RENDERS, after.body));
+    const lost = fresh.filter((file) => !urls.has(file.sha));
+    const failed = lost.map((file) => `\`${file.sha}\`: upload failed`);
+    const shown = marked(new Set(lost.map((file) => file.sha)), 'its upload failed');
+    const settled = finalBody(withRendersSection(after.body, section(urls, failed, shown)), head);
+    if (settled !== after.body) writeBody(repo, pr, settled);
+    return [
+      `uploaded ${fresh.length - failed.length} of ${fresh.length} render file(s)`,
+      ...notes,
+      ...failed,
+    ];
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }

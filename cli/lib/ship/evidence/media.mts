@@ -238,8 +238,11 @@ function qaSummary(shown: EvidenceEntry[]): string {
 export const qaSectionOf = (body: string): string | null => sectionOf('qa', body);
 
 /** Every uploaded capture in `body`, by short sha: the line after a sha cell is its media line. */
-export function uploadedMedia(body: string): Map<string, string> {
-  const lines = (qaSectionOf(body) ?? '').split('\n');
+export const uploadedMedia = (body: string): Map<string, string> => mediaUrls(qaSectionOf(body));
+
+/** Every uploaded file a section lists, by short sha: the line after a sha cell is its media line. */
+export function mediaUrls(section: string | null): Map<string, string> {
+  const lines = (section ?? '').split('\n');
   const found = new Map<string, string>();
   lines.forEach((line, index) => {
     const sha = SHA_CELL.exec(line)?.[1];
@@ -252,3 +255,83 @@ export function uploadedMedia(body: string): Map<string, string> {
 
 export const withQaSection = (body: string, section: string): string =>
   withSection('qa', body, section);
+
+// Renders: images the PR's own tests wrote into their run's artifacts directory, named for the
+// claim they show (`C1-tile.png`), from red (the base, "before") and green (the head, "after").
+
+export const RENDERS = 'renders';
+/** A render's file name: its claim, a name of its own, and an image extension GitHub displays. */
+export const RENDER_FILE = /^(C[1-9]\d{0,2})-[A-Za-z0-9._-]{1,80}\.(png|jpe?g|webp|gif)$/;
+const RENDERS_DATA_OPEN = `<!-- devkit:evidence:${RENDERS}:data `;
+/** One run's file; `left` says why it is not in the PR (too large, past the file limit, a failed
+ * upload), so a claim never reads a file that was written as one that was not. */
+const sideSchema = z.strictObject({
+  sha: z.string().regex(/^[0-9a-f]{12}$/),
+  bytes: z.number(),
+  left: z.string().optional(),
+});
+const renderSchema = z.strictObject({
+  name: z.string().regex(RENDER_FILE),
+  claim: claimIdSchema,
+  before: sideSchema.nullable(),
+  after: sideSchema.nullable(),
+  /** The PR head whose red/green run wrote it, so a later push can say it is from before. */
+  head: z.string().optional(),
+});
+/** One claim render: its before (red) and after (green) files, either absent when a run wrote none. */
+export type RenderPair = z.infer<typeof renderSchema>;
+/** A render with each side's URL: null while its upload is still to come or failed. */
+export type ShownRender = RenderPair & { beforeUrl: string | null; afterUrl: string | null };
+
+const kb = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
+/** The section; `refs` maps a short sha to its uploaded URL, or to the local path gh will upload. */
+export function renderRendersSection(
+  pairs: readonly RenderPair[],
+  refs: ReadonlyMap<string, string>,
+  notes: readonly string[],
+  head?: string,
+): string {
+  const sides = pairs.flatMap((pair) =>
+    (['before', 'after'] as const).flatMap((side) => {
+      const file = pair[side];
+      const ref = file ? refs.get(file.sha) : undefined;
+      if (!file || !ref) return [];
+      const when = side === 'before' ? 'before, on the base' : 'after, on the head';
+      return [
+        `**${pair.name}** · ${when} · sha \`${file.sha}\` · ${kb(file.bytes)}`,
+        '',
+        `![${pair.name} ${side}](${ref})`,
+        '',
+      ];
+    }),
+  );
+  const summary = `🖼️ <b>Renders</b> · ${counted(pairs.length, 'claim render')} from the PR's own tests`;
+  return [
+    sectionBegin(RENDERS),
+    ...details(summary, [
+      ...sides,
+      ...notes.map((note) => `- ${note}`),
+      ...(notes.length ? [''] : []),
+      "<sub>Written by the PR's own tests during ship's red (base) and green (head) runs: captured runs, not proof of causality.</sub>",
+    ]),
+    commentLine(RENDERS_DATA_OPEN, head ? pairs.map((pair) => ({ ...pair, head })) : pairs),
+    sectionEnd(RENDERS),
+  ].join('\n');
+}
+
+const storedRenders = z.array(renderSchema);
+
+/** The renders the PR body records, each side with its URL once GitHub has one. */
+export function shownRenders(body: string): ShownRender[] {
+  const section = sectionOf(RENDERS, body);
+  const urls = mediaUrls(section);
+  return (readCommentJson(section, RENDERS_DATA_OPEN, storedRenders) ?? []).map((pair) => ({
+    ...pair,
+    beforeUrl: pair.before ? (urls.get(pair.before.sha) ?? null) : null,
+    afterUrl: pair.after ? (urls.get(pair.after.sha) ?? null) : null,
+  }));
+}
+
+export const withRendersSection = (body: string, section: string): string =>
+  withSection(RENDERS, body, section);

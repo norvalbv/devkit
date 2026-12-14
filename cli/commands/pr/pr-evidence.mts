@@ -2,6 +2,8 @@
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { readPull } from '../../lib/ship/evidence/pr-body.mts';
+import { publishRenders, withPrEvidenceLock } from '../../lib/ship/evidence/publish-media.mts';
+import { rendersHandoff } from '../../lib/ship/evidence/renders/handoff.mts';
 import { publish } from '../../lib/ship/evidence/run.mts';
 import { errorMessage } from '../../lib/ship/review/shared/common.mts';
 import { originRepo } from '../../lib/ship/ship-intent-codec.mts';
@@ -58,6 +60,18 @@ export default async function prEvidence(args: string[], start: string): Promise
     }
     const published = await publish({ cwd, repo, pr, head, recapture: true, keepIn: tmpdir() });
     if (!published) console.error('devkit pr-evidence: guard.config.json has no evidence entry');
+    const handoff = rendersHandoff(cwd, repo, pr, head);
+    try {
+      const said = withPrEvidenceLock(
+        cwd,
+        { repo, pr },
+        () => publishRenders({ repo, pr, head, handoff }),
+        0,
+      );
+      for (const line of said) console.error(`devkit pr-evidence: renders: ${line}`);
+    } catch (error) {
+      console.error(`devkit pr-evidence: the renders were not uploaded: ${errorMessage(error)}`);
+    }
     return published?.publish === 'written' ? 0 : 1;
   } catch (error) {
     console.error(`devkit pr-evidence: ${errorMessage(error)}; nothing was published`);
