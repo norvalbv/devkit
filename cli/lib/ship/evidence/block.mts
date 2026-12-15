@@ -96,14 +96,15 @@ const defuse = (text: string): string => text.replace(MARKER, '<!-- devkit:evide
 // CRLF too: a body saved from GitHub's web editor has it, and a region left unmatched would be added
 // again under its claim on every write.
 const CLAIM_REGIONS =
-  /(?:\r?\n){0,2}<!-- devkit:evidence:claim:(C[1-9]\d{0,2}):begin -->\r?\n[\s\S]*?\r?\n<!-- devkit:evidence:claim:\1:end -->/g;
+  /(?:\r?\n){0,2}<!-- devkit:evidence:claim:(C[1-9]\d{0,2}):begin -->\r?\n(?:(?!<!-- devkit:evidence:claim:\1:begin -->)[\s\S])*?\r?\n<!-- devkit:evidence:claim:\1:end -->/g;
 export const claimRegionBegin = (id: string): string =>
   `<!-- devkit:evidence:claim:${id}:begin -->`;
 export const claimRegionEnd = (id: string): string => `<!-- devkit:evidence:claim:${id}:end -->`;
 
-/** The claims-at-a-glance table above the first claim, and the blank lines devkit put below it. */
+/** The claims-at-a-glance table above the first claim, and the blank lines devkit put below it. A
+ * region never spans another of its begin markers, so a stray one never takes caller text with it. */
 const SUMMARY_REGION =
-  /<!-- devkit:evidence:summary:begin -->\r?\n[\s\S]*?\r?\n<!-- devkit:evidence:summary:end -->(?:\r?\n){0,2}/g;
+  /<!-- devkit:evidence:summary:begin -->\r?\n(?:(?!<!-- devkit:evidence:summary:begin -->)[\s\S])*?\r?\n<!-- devkit:evidence:summary:end -->(?:\r?\n){0,2}/g;
 export const SUMMARY_BEGIN = '<!-- devkit:evidence:summary:begin -->';
 export const SUMMARY_END = '<!-- devkit:evidence:summary:end -->';
 
@@ -122,8 +123,11 @@ export function blockSpan(body: string): { start: number; end: number } | null {
   return match ? { start: match.index, end: match.index + match[0].length } : null;
 }
 
-const clip = (text: string, limit: number): string =>
-  text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+/** `text` cut to `limit` code points, never inside an emoji, a mark where it was cut. */
+export function clip(text: string, limit: number): string {
+  const points = Array.from(text);
+  return points.length > limit ? `${points.slice(0, limit - 1).join('')}…` : text;
+}
 
 const flat = (text: string): string => stripVTControlCharacters(text).replace(/\s+/g, ' ').trim();
 

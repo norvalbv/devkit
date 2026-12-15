@@ -308,8 +308,36 @@ describe('refreshClaims', () => {
   });
 
   it('marks a run recorded at an earlier head', () => {
-    expect(refreshClaims(shipped(), 'b'.repeat(40))).toContain(
-      `run at \`${'a'.repeat(12)}\`, before the latest push`,
+    const body = refreshClaims(shipped(), 'b'.repeat(40));
+    expect(body).toContain(`run at \`${'a'.repeat(12)}\`, before the latest push`);
+    // At a glance too: the table never shows a clean pass for results a later push may have changed.
+    expect(body).toContain(
+      '| ⚠️ | **C1** · The top bar can show the shop logo as a rounded tile | tested · before the latest push · no QA still |',
+    );
+  });
+
+  it('says in the table when a test a claim names did not run', () => {
+    const body = refreshClaims(
+      shipped(BODY.replace('› "renders the tile"', '› "renders the tile", `src/gone.test.tsx`')),
+      HEAD,
+    );
+    expect(body).toMatch(/\| ⚠️ \| \*\*C1\*\* · [^|]+ \| tested · a named test did not run/);
+  });
+
+  it('counts only the tests that pass on both runs as passing on the base too', () => {
+    const skipped: RegressionEvidence = {
+      ...EVIDENCE,
+      red: operand([
+        test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+        test('src/new.test.tsx', 'saves', 'skipped'),
+      ]),
+      green: operand([
+        test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+        test('src/new.test.tsx', 'saves', 'passed'),
+      ]),
+    };
+    expect(refreshClaims(shipped(BODY, skipped), HEAD)).toContain(
+      '☑️ **Does not show the change** · 1 test passes on the base too; 1 test was skipped or absent on the base',
     );
   });
 

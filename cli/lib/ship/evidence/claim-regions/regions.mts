@@ -5,6 +5,7 @@ import {
   blockSpan,
   claimRegionBegin,
   claimRegionEnd,
+  clip,
   readEvidenceBlock,
   SUMMARY_BEGIN,
   SUMMARY_END,
@@ -66,8 +67,6 @@ const SHOWN_TESTS = 4;
 const SHOWN_STILLS = 2;
 const SHOWN_RENDERS = 3;
 const SHOWN_TEXTS = 2;
-const clip = (text: string, limit: number): string =>
-  text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 const span = (text: string): string => codeSpan(clip(text.replace(/\s+/g, ' ').trim(), 160));
 const short = (sha: string): string => `\`${sha.slice(0, 12)}\``;
 const tests = (n: number, one: string, many: string): string =>
@@ -137,8 +136,15 @@ function testVerdict(claim: Claim, data: ClaimData): Verdict {
     data.head && stored.head !== data.head
       ? ` · run at ${short(stored.head)}, before the latest push`
       : '';
+  // A pass that some named test or a later push leaves in doubt says so at a glance, in the table too.
+  const doubt = `${missed ? ' · a named test did not run' : ''}${stale ? ' · before the latest push' : ''}`;
   const verdict = (glyph: string, label: string, summary: string, brief: string): Verdict => {
-    const out: Verdict = { glyph, label, summary: `${summary}${missed}${stale}`, brief };
+    const out: Verdict = {
+      glyph: doubt && glyph === '✅' ? '⚠️' : glyph,
+      label,
+      summary: `${summary}${missed}${stale}`,
+      brief: `${brief}${doubt}`,
+    };
     if (lines.length) out.detail = { title: 'Which tests', lines };
     return out;
   };
@@ -155,13 +161,19 @@ function testVerdict(claim: Claim, data: ClaimData): Verdict {
     ].filter(Boolean);
     return verdict('✅', 'Tested', said.join('; '), 'tested');
   }
-  if (ran.some((test) => test.red === 'passed' && test.green === 'passed'))
+  const both = ran.filter((test) => test.red === 'passed' && test.green === 'passed');
+  if (both.length) {
+    const rest = ran.length - both.length;
+    const others = rest
+      ? `; ${tests(rest, 'was skipped or absent on the base', 'were skipped or absent on the base')}`
+      : '';
     return verdict(
       '☑️',
       'Does not show the change',
-      `${tests(ran.length, 'passes on the base too', 'pass on the base too')}`,
+      `${tests(both.length, 'passes on the base too', 'pass on the base too')}${others}`,
       'passes on the base too',
     );
+  }
   if (ran.length)
     return verdict(
       '⚪',
