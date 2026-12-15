@@ -247,7 +247,8 @@ devkit command.
     welcome — it is recorded once and costs nothing on retries.
 - **Write a new PR's body as numbered claims a reviewer who never opens the code can check.** The
   reviewer may not know the codebase, so a line like "`Toolbar` gains `shape`" tells them nothing.
-  Write each change as one claim in product language, with its evidence directly below it:
+  Write each change as one claim in product language, keep the code names and test paths folded
+  away, and let devkit put each claim's evidence directly below it:
 
   ```markdown
   ## Why
@@ -258,15 +259,20 @@ devkit command.
 
   ## Changes
   ### C1 · <what a user or caller can now see or do, with no code names>
-  Code: `<Symbol>` · `<prop or flag>`
   Why: <what needs it: the screen, story or later PR in the stack that uses it>
-  Tests: `<test file>` › "<test name>"
-  Shown: QA step <n>
-  Not checked: <what you did not verify, and why>
-  Decide: <the call you want the reviewer to make>
+  Decide: <the call you want the reviewer to make, when there is one>
+  Not checked: <what you did not verify, and why, when there is something>
+
+  <details><summary>Code and tests</summary>
+
+  - Code: `<Symbol>` · `<prop or flag>`
+  - Tests: `<test file>` › "<test name>"
+  - Shown: QA step <n>
+
+  </details>
 
   ## Decisions to challenge
-  - <choice> rather than <alternative>, because <reason>
+  - **<choice>** rather than <alternative>, because <reason>
   ```
 
   - Number the claims `C1`, `C2`, … and keep a claim's number across re-ships: a step tagged
@@ -282,11 +288,14 @@ devkit command.
     refuses the ship (exit 1, nothing recorded); fix the body and re-run the same command.
     `devkit pr-body` checks them the same way. `"prClaims": { "require": true }` in
     `guard.config.json` also refuses a body with no claims.
-  - Ship then writes a region under each claim (`<!-- devkit:evidence:claim:C1:begin -->`) with
-    only that claim's evidence: how its tests ran on red and green, with the base's failure message,
-    and the QA stills tagged with it. A test that passed on the base too is called out as not
-    showing the change. Don't write or edit those regions: every PR-body write rebuilds them, and
-    a pasted one is dropped.
+  - Ship then writes a claims table above the first claim (one row per claim: a verdict glyph and
+    what devkit found) and a region under each claim (`<!-- devkit:evidence:claim:C1:begin -->`)
+    with only that claim's evidence, one verdict line per kind, its detail collapsed: how its tests
+    ran on red and green (the failure messages behind **Which tests**), its before/after renders,
+    and the QA stills tagged with it. A test that passed on the base too reads **Does not show the
+    change**; a red/green run that did not finish reads **Not checked by devkit**, its reason said
+    once in the evidence block. Don't write or edit the table or the regions: every PR-body write
+    rebuilds them, and a pasted one is dropped.
   - A test can show a claim's before and after. Ship runs the PR's tests on the base (red) and on
     the head (green), each with `EVIDENCE_ARTIFACTS_DIR` naming a directory of its own; an image the
     test writes there named for its claim (`C1-<name>.png`, also jpg, webp or gif) is the before on

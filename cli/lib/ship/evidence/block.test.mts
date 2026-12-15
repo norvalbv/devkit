@@ -9,12 +9,16 @@ import {
 import {
   callerText,
   carryEvidenceBlock,
+  clip,
   EVIDENCE_BEGIN,
   EVIDENCE_END,
   readEvidenceBlock,
   renderEvidenceBlock,
+  SUMMARY_BEGIN,
+  SUMMARY_END,
   upsertEvidenceBlock,
   VERDICT_SLOT,
+  withoutClaimRegions,
 } from './block.mts';
 import { type EvidenceOutcome, notRun, outcomeFromRegression } from './outcome.mts';
 
@@ -302,5 +306,28 @@ describe('evidence outcome from a regression capture', () => {
       headSha: HEAD,
       baseSha: BASE,
     });
+  });
+});
+
+describe('withoutClaimRegions', () => {
+  it('never lets a stray begin marker take the caller text before a real region with it', () => {
+    const table = `${SUMMARY_BEGIN}\n| | Claim | Evidence |\n${SUMMARY_END}\n\n`;
+    const region =
+      '<!-- devkit:evidence:claim:C1:begin -->\n> ✅ **Tested**\n<!-- devkit:evidence:claim:C1:end -->';
+    const body = `Intro ${SUMMARY_BEGIN}\nkeep me\n${table}### C1 · x\n<!-- devkit:evidence:claim:C1:begin -->\nand me\n${region}`;
+    const kept = withoutClaimRegions(body);
+    expect([kept.includes('keep me'), kept.includes('and me'), kept.includes('Tested')]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+});
+
+describe('clip', () => {
+  it('cuts by code point, so an emoji at the cut is kept whole or left out', () => {
+    expect(clip('😀😀😀', 2)).toBe('😀…');
+    expect(clip('a😀b', 2)).toBe('a…');
+    expect(clip('short', 10)).toBe('short');
   });
 });

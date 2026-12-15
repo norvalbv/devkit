@@ -7,7 +7,8 @@ import {
 } from '../../baseline-status/regression/evidence.mts';
 import { callerText, renderEvidenceBlock, withSection } from './block.mts';
 import { renderRendersSection, textRender, withRendersSection } from './media.mts';
-import { claimProblems, parseClaims, refreshClaims, testsDataLine } from './claims.mts';
+import { refreshClaims } from './claim-regions/regions.mts';
+import { claimProblems, parseClaims, testsDataLine } from './claims.mts';
 import { BODY_LIMIT, finalBody } from './pr-body.mts';
 
 const HEAD = 'a'.repeat(40);
@@ -194,16 +195,46 @@ describe('refreshClaims', () => {
   it('says plainly when no red/green run was recorded, or a named test did not run', () => {
     const none = refreshClaims(BODY, HEAD);
     expect(none).toContain(
-      '⚪ **Tests** · not checked by devkit: ship has not recorded a red/green run for this PR',
+      '> ⚪ **Not checked by devkit** · ship has not recorded a red/green run for this PR',
     );
     const renamed = BODY.replace('"renders the tile"', '"renders a tile"');
     const missing = refreshClaims(shipped(renamed), HEAD);
     expect(missing).toContain(
-      "⚠️ **Tests** · no test in the recorded run matches this claim's Tests: line",
+      '> ⚠️ **No test matches** · the Tests: line names no recorded test · 1 named test did not run',
     );
     expect(missing).toContain(
       '- no recorded test matches `src/toolbar.test.tsx` › `renders a tile`',
     );
+  });
+
+  it('puts a claims table above the first claim, one row each, and strips it like a region', () => {
+    const body = refreshClaims(shipped(), HEAD);
+    const table = [
+      '<!-- devkit:evidence:summary:begin -->',
+      '| | Claim | Evidence |',
+      '| --- | --- | --- |',
+      '| ✅ | **C1** · The top bar can show the shop logo as a rounded tile | tested · no QA still |',
+      '| ✅ | **C2** · The close button is easier to tap | tested |',
+      '| ➖ | **C3** · The saving message moved into its own component | not checked: no visible change |',
+      '<!-- devkit:evidence:summary:end -->',
+      '',
+      '### C1 ·',
+    ].join('\n');
+    expect(body).toContain(`## Changes\n${table}`);
+    expect(refreshClaims(body, HEAD)).toBe(body);
+    expect(callerText(body).trimEnd()).toBe(callerText(shipped()).trimEnd());
+  });
+
+  it('leads each region with a verdict line and keeps the tests behind it collapsed', () => {
+    const body = refreshClaims(shipped(), HEAD);
+    const c1 = body.slice(
+      body.indexOf('<!-- devkit:evidence:claim:C1:begin'),
+      body.indexOf('### C2'),
+    );
+    expect(c1).toMatch(
+      /:begin -->\n> ✅ \*\*Tested\*\* · 1 test fails on the base and passes on the head\n>\n> <details><summary>Which tests<\/summary>\n/,
+    );
+    expect(c1).not.toContain('evidence for C1');
   });
 
   it('reads a body saved with CRLF line endings, and stays idempotent on it', () => {
@@ -212,6 +243,28 @@ describe('refreshClaims', () => {
     expect(again.match(/claim:C1:begin/g)).toHaveLength(1);
     expect(refreshClaims(again, HEAD)).toBe(again);
     expect(callerText(crlf)).not.toContain('claim:C1');
+  });
+
+  it('reads the template: Code and Tests folded in a details block, the region after it', () => {
+    const body = [
+      '### C1 · The bar shows a tile',
+      'Why: the logo step needs it',
+      '',
+      '<details><summary>Code and tests</summary>',
+      '',
+      '- Code: `Toolbar` · `shape`',
+      '- Tests: `src/toolbar.test.tsx` › "renders the tile"',
+      '',
+      '</details>',
+      '',
+    ].join('\n');
+    expect(parseClaims(body)[0].tests).toEqual([
+      { file: 'src/toolbar.test.tsx', name: 'renders the tile' },
+    ]);
+    expect(claimProblems(body, true)).toEqual([]);
+    expect(refreshClaims(body, HEAD)).toContain(
+      '</details>\n\n<!-- devkit:evidence:claim:C1:begin -->\n> ⚪ **Not checked by devkit**',
+    );
   });
 
   it('reads tests listed as items under a bare Tests: line', () => {
@@ -232,9 +285,12 @@ describe('refreshClaims', () => {
       baseSha: null,
     } as const;
     const body = refreshClaims(`${BODY}\n${renderEvidenceBlock(outcome, null)}\n`, HEAD);
-    expect(body).toContain(
-      '⚪ **Tests** · not checked by devkit: the red/green run was inconclusive: the tests did not finish within 300s &lt;b>stderr&lt;/b>',
+    // The run's own detail is said once, in the block, never repeated under each claim.
+    const c1 = body.slice(body.indexOf('### C1'), body.indexOf('### C2'));
+    expect(c1).toContain(
+      '> ⚪ **Not checked by devkit** · the red/green run was inconclusive (see Automated evidence)',
     );
+    expect(c1).not.toContain('300s');
   });
 
   it("shows a test failing on the head with the head's own failure, not the base's", () => {
@@ -252,9 +308,50 @@ describe('refreshClaims', () => {
   });
 
   it('marks a run recorded at an earlier head', () => {
-    expect(refreshClaims(shipped(), 'b'.repeat(40))).toContain(
-      `run at \`${'a'.repeat(12)}\`, before the latest push`,
+    const body = refreshClaims(shipped(), 'b'.repeat(40));
+    expect(body).toContain(`run at \`${'a'.repeat(12)}\`, before the latest push`);
+    // At a glance too: the table never shows a clean pass for results a later push may have changed.
+    expect(body).toContain(
+      '| ⚠️ | **C1** · The top bar can show the shop logo as a rounded tile | tested · before the latest push · no QA still |',
     );
+  });
+
+  it('says in the table when a test a claim names did not run', () => {
+    const body = refreshClaims(
+      shipped(BODY.replace('› "renders the tile"', '› "renders the tile", `src/gone.test.tsx`')),
+      HEAD,
+    );
+    expect(body).toMatch(/\| ⚠️ \| \*\*C1\*\* · [^|]+ \| tested · a named test did not run/);
+  });
+
+  it('counts only the tests that pass on both runs as passing on the base too', () => {
+    const skipped: RegressionEvidence = {
+      ...EVIDENCE,
+      red: operand([
+        test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+        test('src/new.test.tsx', 'saves', 'skipped'),
+      ]),
+      green: operand([
+        test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+        test('src/new.test.tsx', 'saves', 'passed'),
+      ]),
+    };
+    const said =
+      '☑️ **Does not show the change** · 1 test passes on the base too; 1 test was skipped or absent on one run';
+    expect(refreshClaims(shipped(BODY, skipped), HEAD)).toContain(said);
+    // Skipped on the head instead: the wording names no side it cannot know.
+    const headSkip: RegressionEvidence = {
+      ...skipped,
+      red: operand([
+        test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+        test('src/new.test.tsx', 'saves', 'passed'),
+      ]),
+      green: operand([
+        test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+        test('src/new.test.tsx', 'saves', 'skipped'),
+      ]),
+    };
+    expect(refreshClaims(shipped(BODY, headSkip), HEAD)).toContain(said);
   });
 
   it('shows the QA stills a flow step tagged with the claim, and asks for a tag it lacks', () => {
@@ -269,17 +366,19 @@ describe('refreshClaims', () => {
     ].join('\n');
     const body = refreshClaims(withSection('qa', shipped(), qa), HEAD);
     const c1 = body.slice(body.indexOf('### C1'), body.indexOf('### C2'));
-    expect(c1).toContain('> 📸 **Shown** · logo step 2: Choose the tile');
-    expect(c1).toContain(`> <img src="${URL_A}" width="360" alt="logo step 2">`);
+    expect(c1).toContain(`> 📸 **Shown** · [logo step 2](${URL_A})`);
+    expect(c1).toContain(
+      `> <details><summary>Stills</summary>\n>\n> logo step 2 · Choose the tile\n>\n> <img src="${URL_A}" width="360" alt="logo step 2">`,
+    );
     const untagged = refreshClaims(shipped(), HEAD);
     expect(untagged).toContain(
-      "⚠️ **Shown** · no uploaded QA still is tagged C1: pass `claim: 'C1'`",
+      "> ⚠️ **Not shown** · no uploaded QA still is tagged C1: pass `claim: 'C1'`",
     );
     const pending = refreshClaims(
       withSection('qa', shipped(), qa.replace(URL_A, `./${sha}.png`)),
       HEAD,
     );
-    expect(pending).toContain('⏳ **Shown** · the QA still tagged C1 is still being uploaded');
+    expect(pending).toContain('> ⏳ **Shown** · its QA still is still being uploaded');
   });
 
   it("shows a claim's renders base beside head, and says which side is still uploading or absent", () => {
@@ -326,7 +425,7 @@ describe('refreshClaims', () => {
     );
     expect(refreshClaims(body, old)).toContain('> 🖼️ **Before / after** · `tile`\n');
     expect(refreshClaims(body, old, true)).toContain(
-      '> 🖼️ **Before / after** · tile: before: no render from the base run, after: not in the PR: over the 10 MB limit',
+      '> 🖼️ **Before / after** · `tile` · before: no render from the base run, after: not in the PR: over the 10 MB limit',
     );
   });
 
@@ -340,14 +439,15 @@ describe('refreshClaims', () => {
     ];
     const section = renderRendersSection([], new Map(), [], texts);
     const body = refreshClaims(withRendersSection(shipped(), section), HEAD);
+    // Neither has diff lines, so neither gets an empty Diff fold.
     expect(body).toContain(
-      '> 📄 **Before / after** · `a` · too different to show line by line\n>\n',
+      [
+        '> 📄 **Text before / after** · `a` · too different to show line by line',
+        '>',
+        '> 📄 **Text before / after** · `b` · different only in line endings, a final newline or a byte-order mark · 1 more, named in the Renders section',
+      ].join('\n'),
     );
-    expect(body).toContain(
-      '> 📄 **Before / after** · `b` · different only in line endings, a final newline or a byte-order mark\n>\n',
-    );
-    expect(body).not.toMatch(/0 lines|```diff\n> ```/);
-    expect(body).toContain('… and 1 more text, named in the Renders section');
+    expect(body).not.toMatch(/0 lines|<summary>Diff<\/summary>/);
   });
 
   it('drops a pasted claim region from caller text before ship writes it', () => {
@@ -405,7 +505,7 @@ describe('testsDataLine', () => {
       `${body}\n${renderEvidenceBlock(OUTCOME, null, undefined, testsDataLine(evidence, HEAD, parseClaims(body)))}\n`,
       HEAD,
     );
-    expect(out).toContain('> ❌ **Tests** · 1 test fails on the head');
+    expect(out).toContain('> ❌ **Fails on the head** · 1 test fails');
     expect(out).toContain('- `handles input` fails on the head: `now wrong`');
   });
 
