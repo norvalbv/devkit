@@ -288,6 +288,14 @@ devkit command.
     refuses the ship (exit 1, nothing recorded); fix the body and re-run the same command.
     `devkit pr-body` checks them the same way. `"prClaims": { "require": true }` in
     `guard.config.json` also refuses a body with no claims.
+  - `Shown:` is a promise ship checks: a claim with it ships only when a passing `devkit machine
+    run` capture tagged with that claim ran exactly the code being shipped at every briefed path
+    (and, for a `--pr` append, every path its PR already sends). Edit any of them after recording
+    (a test or a doc included) and ship refuses before any gate, naming the paths: re-run the flow,
+    then the same command. A path git ignores is never in a capture's record, so a PR that sends
+    one cannot say `Shown:`. With no capture to give, write `Not checked:` instead. A still left
+    out of a PR for running older code reads **Stale** under its claim, and a render from before a
+    push made outside ship says so.
   - Ship then writes a claims table above the first claim (one row per claim: a verdict glyph and
     what devkit found) and a region under each claim (`<!-- devkit:evidence:claim:C1:begin -->`)
     with only that claim's evidence, one verdict line per kind, its detail collapsed: how its tests

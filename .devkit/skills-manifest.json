@@ -35,7 +35,7 @@
     "upstream-sync/SKILL.md": "1007c8377ac15393dcc9db5384d80bd38487c85aa465921ae0b49ba5a91bad70",
     "upstream-sync/scripts/sync.mjs": "218aa7ad7e96f280f281a38f99919f2ce55eace902ed95b1119a0099ddbb3c76",
     "upstream-sync/scripts/verify-merge.mjs": "afb2977ab8b7a96fac2e93e29a68ae432508ba7e63d03c580fcf03229fcd0676",
-    "using-devkit/SKILL.md": "9c4d5d365a12e9caf185551c66065f9c54a8f064330fad3d58a524e473c860c1"
+    "using-devkit/SKILL.md": "1906e8aaaf491a75c3c4606d0f1e3a99bf51086c2797e32d7550ace6ed054681"
   },
   "providers": {
     "claude": {
@@ -72,7 +72,7 @@
         "upstream-sync/SKILL.md": "1007c8377ac15393dcc9db5384d80bd38487c85aa465921ae0b49ba5a91bad70",
         "upstream-sync/scripts/sync.mjs": "218aa7ad7e96f280f281a38f99919f2ce55eace902ed95b1119a0099ddbb3c76",
         "upstream-sync/scripts/verify-merge.mjs": "afb2977ab8b7a96fac2e93e29a68ae432508ba7e63d03c580fcf03229fcd0676",
-        "using-devkit/SKILL.md": "9c4d5d365a12e9caf185551c66065f9c54a8f064330fad3d58a524e473c860c1"
+        "using-devkit/SKILL.md": "1906e8aaaf491a75c3c4606d0f1e3a99bf51086c2797e32d7550ace6ed054681"
       }
     },
     "codex": {
@@ -109,7 +109,7 @@
         "upstream-sync/SKILL.md": "1007c8377ac15393dcc9db5384d80bd38487c85aa465921ae0b49ba5a91bad70",
         "upstream-sync/scripts/sync.mjs": "218aa7ad7e96f280f281a38f99919f2ce55eace902ed95b1119a0099ddbb3c76",
         "upstream-sync/scripts/verify-merge.mjs": "afb2977ab8b7a96fac2e93e29a68ae432508ba7e63d03c580fcf03229fcd0676",
-        "using-devkit/SKILL.md": "9c4d5d365a12e9caf185551c66065f9c54a8f064330fad3d58a524e473c860c1"
+        "using-devkit/SKILL.md": "1906e8aaaf491a75c3c4606d0f1e3a99bf51086c2797e32d7550ace6ed054681"
       }
     },
     "cursor": {
@@ -146,7 +146,7 @@
         "upstream-sync/SKILL.md": "1007c8377ac15393dcc9db5384d80bd38487c85aa465921ae0b49ba5a91bad70",
         "upstream-sync/scripts/sync.mjs": "218aa7ad7e96f280f281a38f99919f2ce55eace902ed95b1119a0099ddbb3c76",
         "upstream-sync/scripts/verify-merge.mjs": "afb2977ab8b7a96fac2e93e29a68ae432508ba7e63d03c580fcf03229fcd0676",
-        "using-devkit/SKILL.md": "9c4d5d365a12e9caf185551c66065f9c54a8f064330fad3d58a524e473c860c1"
+        "using-devkit/SKILL.md": "1906e8aaaf491a75c3c4606d0f1e3a99bf51086c2797e32d7550ace6ed054681"
       }
     }
   }

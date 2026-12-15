@@ -22,6 +22,7 @@ import {
 } from '../claims.mts';
 import {
   inlineText,
+  RAN_OTHER_CODE,
   type ShownRender,
   shownRenders,
   shownTexts,
@@ -256,6 +257,18 @@ function textVerdicts(claim: Claim, data: ClaimData): Verdict[] {
 function shownVerdict(claim: Claim, data: ClaimData): Verdict | null {
   const tagged = data.stills.filter((still) => still.claims.includes(claim.id));
   const stills = tagged.flatMap((still) => (still.url ? [{ ...still, url: still.url }] : []));
+  const left = tagged.find((still) => still.left);
+  const uploading = tagged.some((still) => !still.url && !still.left);
+  // A still left out for running other code is stale, unless another flow's is on its way.
+  if (!stills.length && !uploading && left?.left) {
+    const stale = left.left.startsWith(RAN_OTHER_CODE);
+    return {
+      glyph: '⚠️',
+      label: stale ? 'Stale' : 'Not shown',
+      summary: `${left.flow} step ${left.step} ${stale ? 'ran code this PR has since changed: re-run the flow' : `is not in the PR: ${clip(left.left, 160)}`}`,
+      brief: stale ? 'QA still stale' : 'QA still left out',
+    };
+  }
   if (!stills.length && tagged.length)
     return {
       glyph: '⏳',

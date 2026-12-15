@@ -104,6 +104,17 @@ describe('planMedia: what is apt to upload', () => {
     ]);
   });
 
+  it("keeps a left-out flow's claim-tagged stills, with why, for their claims to say so", () => {
+    const tagged = entry('old.step1-x.png', {
+      flow: 'old',
+      step: { number: 1, title: 'x', claims: ['C1'] },
+    });
+    const why = () => 'it ran different code';
+    expect(planMedia([entry('old.webm', { flow: 'old' }), tagged], why, null).left).toEqual([
+      { entry: tagged, reason: 'it ran different code' },
+    ]);
+  });
+
   it('never uploads a failed or ineligible flow, and says why', () => {
     const entries = [
       entry('bad.webm', { flow: 'bad', passed: false }),
@@ -132,14 +143,18 @@ describe('planMedia: what is apt to upload', () => {
     expect(planMedia([], eligible, 'UI paths changed: src/a.tsx').notes[0]).toMatch(
       /^UI changed \(UI paths changed: src\/a\.tsx\); no QA capture recorded/,
     );
-    expect(planMedia([], eligible, null)).toEqual({ picks: [], notes: [] });
+    expect(planMedia([], eligible, null)).toEqual({ picks: [], notes: [], left: [] });
   });
 });
 
 describe('the QA section in the PR body', () => {
   const video = entry('click.webm');
   const shot = entry('click.final.png');
-  const plan: MediaPlan = { picks: [video, shot], notes: ['`bad`: not uploaded, the flow failed'] };
+  const plan: MediaPlan = {
+    picks: [video, shot],
+    notes: ['`bad`: not uploaded, the flow failed'],
+    left: [],
+  };
   const refs = new Map([
     [shortSha(video), URL_A],
     [shortSha(shot), URL_B],
@@ -170,18 +185,21 @@ describe('the QA section in the PR body', () => {
     const qa = next.indexOf('<b>QA capture</b>');
     expect(qa).toBeGreaterThan(-1);
     expect(qa).toBeLessThan(next.indexOf('<!-- devkit:evidence:data'));
-    expect(withQaSection(next, renderQaSection({ picks: [], notes: [] }, refs))).not.toContain(
-      URL_A,
-    );
+    expect(
+      withQaSection(next, renderQaSection({ picks: [], notes: [], left: [] }, refs)),
+    ).not.toContain(URL_A);
   });
 
   it('reads and replaces only the QA section inside the block, never one pasted above it', () => {
     const block = `${EVIDENCE_BEGIN}\n#### Regression evidence\n${EVIDENCE_END}`;
     const real = withQaSection(`caller\n\n${block}\n`, renderQaSection(plan, refs));
-    const pasted = renderQaSection({ picks: [], notes: ['pasted'] }, refs);
+    const pasted = renderQaSection({ picks: [], notes: ['pasted'], left: [] }, refs);
     const body = `${pasted}\n\n${real}`;
     expect(qaSectionOf(body)).toBe(qaSectionOf(real));
-    const next = withQaSection(body, renderQaSection({ picks: [], notes: ['new'] }, refs));
+    const next = withQaSection(
+      body,
+      renderQaSection({ picks: [], notes: ['new'], left: [] }, refs),
+    );
     expect(next.startsWith(`${pasted}\n\n`)).toBe(true);
     expect(qaSectionOf(next)).toContain('new');
   });
@@ -199,7 +217,7 @@ describe('the QA section in the PR body', () => {
     const other = entry('cart.webm', { flow: 'cart', sourceHead: 'c'.repeat(40) });
     const picks = [video, ...steps, other];
     const linked = new Map(picks.map((e, i) => [shortSha(e), `${URL_A}${i}`]));
-    const section = renderQaSection({ picks, notes: [] }, linked);
+    const section = renderQaSection({ picks, notes: [], left: [] }, linked);
 
     it('names each still by its step number, title and the claims it shows', () => {
       expect(section).toContain(`**Step 1 · Open the wizard** · sha \`${shortSha(steps[0])}\``);
@@ -242,7 +260,7 @@ describe('the QA section in the PR body', () => {
       const legacy = entry('click.step3-choose-a-logo.png', { flow: 'click' });
       const named = entry('click.cart_final.png', { flow: 'click' });
       const old = renderQaSection(
-        { picks: [legacy, named], notes: [] },
+        { picks: [legacy, named], notes: [], left: [] },
         new Map([
           [shortSha(legacy), URL_A],
           [shortSha(named), URL_B],
@@ -251,7 +269,7 @@ describe('the QA section in the PR body', () => {
       expect(old).toContain('**Step 3 · choose a logo** · sha');
       const untitled = entry('click.step4-.png', { flow: 'click' });
       const bare = renderQaSection(
-        { picks: [untitled], notes: [] },
+        { picks: [untitled], notes: [], left: [] },
         new Map([[shortSha(untitled), URL_A]]),
       );
       expect(bare).toContain(`**Step 4** · sha \`${shortSha(untitled)}\``);
@@ -262,7 +280,10 @@ describe('the QA section in the PR body', () => {
     it('keeps a flow-written title from opening markup or faking a sha cell', () => {
       const sha = shortSha(video);
       const sly = step(4, `<img src=x> **bold** [link](u) · sha \`${sha}\` · x`);
-      const out = renderQaSection({ picks: [sly], notes: [] }, new Map([[shortSha(sly), URL_A]]));
+      const out = renderQaSection(
+        { picks: [sly], notes: [], left: [] },
+        new Map([[shortSha(sly), URL_A]]),
+      );
       expect(out).toContain('&lt;img src=x> \\*\\*bold\\*\\* \\[link\\](u) · sha \\`');
       expect(uploadedMedia(withQaSection('', out))).toEqual(new Map([[shortSha(sly), URL_A]]));
     });
