@@ -6,7 +6,7 @@ import {
   type RegressionTestResult,
 } from '../../baseline-status/regression/evidence.mts';
 import { callerText, renderEvidenceBlock, withSection } from './block.mts';
-import { renderRendersSection, withRendersSection } from './media.mts';
+import { renderRendersSection, textRender, withRendersSection } from './media.mts';
 import { claimProblems, parseClaims, refreshClaims, testsDataLine } from './claims.mts';
 import { BODY_LIMIT, finalBody } from './pr-body.mts';
 
@@ -320,7 +320,7 @@ describe('refreshClaims', () => {
       },
     ];
     const old = 'c'.repeat(40);
-    const body = withRendersSection(shipped(), renderRendersSection(pairs, new Map(), [], old));
+    const body = withRendersSection(shipped(), renderRendersSection(pairs, new Map(), [], [], old));
     expect(refreshClaims(body, HEAD)).toContain(
       `> 🖼️ **Before / after** · \`tile\` · from \`${'c'.repeat(12)}\`, before the latest push`,
     );
@@ -328,6 +328,26 @@ describe('refreshClaims', () => {
     expect(refreshClaims(body, old, true)).toContain(
       '> 🖼️ **Before / after** · tile: before: no render from the base run, after: not in the PR: over the 10 MB limit',
     );
+  });
+
+  it('says why a text shows no diff, never as a count of 0, and counts one text left out as one', () => {
+    const many = (prefix: string) =>
+      Array.from({ length: 3000 }, (_, i) => `${prefix}${i}`).join('\n');
+    const texts = [
+      textRender('C1-a.txt', 'C1', many('a'), many('b')),
+      textRender('C1-b.txt', 'C1', 'x\r\n', 'x\n'),
+      textRender('C1-c.txt', 'C1', 'x\n', 'y\n'),
+    ];
+    const section = renderRendersSection([], new Map(), [], texts);
+    const body = refreshClaims(withRendersSection(shipped(), section), HEAD);
+    expect(body).toContain(
+      '> 📄 **Before / after** · `a` · too different to show line by line\n>\n',
+    );
+    expect(body).toContain(
+      '> 📄 **Before / after** · `b` · different only in line endings, a final newline or a byte-order mark\n>\n',
+    );
+    expect(body).not.toMatch(/0 lines|```diff\n> ```/);
+    expect(body).toContain('… and 1 more text, named in the Renders section');
   });
 
   it('drops a pasted claim region from caller text before ship writes it', () => {

@@ -14,6 +14,7 @@ import {
   sectionOf,
   withSection,
 } from './block.mts';
+import { textDiff } from './renders/text-diff.mts';
 
 export const QA_BEGIN = sectionBegin('qa');
 export const QA_END = sectionEnd('qa');
@@ -140,8 +141,11 @@ function stepOf(entry: EvidenceEntry): EvidenceEntry['step'] {
 const shotName = (entry: EvidenceEntry): string => ownName(entry).replace(/\.png$/, '');
 
 /** Flow-written text inside bold: no tag, no emphasis or code span of its own, nothing a reader of
- * this section takes for a sha cell. */
-export const inlineText = (text: string): string => plain(text).replace(/[\\`*_[\]~]/g, '\\$&');
+ * this section takes for a sha cell, and no live @mention (a zero-width space follows each @). */
+export const inlineText = (text: string): string =>
+  plain(text)
+    .replace(/[\\`*_[\]~]/g, '\\$&')
+    .replaceAll('@', '@\u200b');
 
 const claimTags = (claims: readonly string[]): string =>
   claims.length ? ` · shows ${claims.map((id) => `\`${id}\``).join(', ')}` : '';
@@ -290,13 +294,18 @@ export function renderRendersSection(
   pairs: readonly RenderPair[],
   refs: ReadonlyMap<string, string>,
   notes: readonly string[],
+  texts: readonly TextRender[] = [],
   head?: string,
 ): string {
+  // Each render and text records the head whose run wrote it.
+  const stamp = <T,>(items: readonly T[]) =>
+    head ? items.map((item) => ({ ...item, head })) : items;
   const sides = pairs.flatMap((pair) =>
     (['before', 'after'] as const).flatMap((side) => {
       const file = pair[side];
       const ref = file ? refs.get(file.sha) : undefined;
-      if (!file || !ref) return [];
+      // A side left out (not an image, too large) is never shown, even from a URL an older run left.
+      if (!file || file.left || !ref) return [];
       const when = side === 'before' ? 'before, on the base' : 'after, on the head';
       return [
         `**${pair.name}** · ${when} · sha \`${file.sha}\` · ${kb(file.bytes)}`,
@@ -306,16 +315,20 @@ export function renderRendersSection(
       ];
     }),
   );
-  const summary = `🖼️ <b>Renders</b> · ${counted(pairs.length, 'claim render')} from the PR's own tests`;
+  const listed = texts.map((text) => `- \`${text.name}\` · ${textState(text)}`);
+  const summary = `🖼️ <b>Renders</b> · ${counted(pairs.length + texts.length, 'claim render')} from the PR's own tests`;
   return [
     sectionBegin(RENDERS),
     ...details(summary, [
       ...sides,
+      ...listed,
+      ...(listed.length ? [''] : []),
       ...notes.map((note) => `- ${note}`),
       ...(notes.length ? [''] : []),
       "<sub>Written by the PR's own tests during ship's red (base) and green (head) runs: captured runs, not proof of causality.</sub>",
     ]),
-    commentLine(RENDERS_DATA_OPEN, head ? pairs.map((pair) => ({ ...pair, head })) : pairs),
+    commentLine(RENDERS_DATA_OPEN, stamp(pairs)),
+    ...(texts.length ? [commentLine(TEXTS_DATA_OPEN, stamp(texts))] : []),
     sectionEnd(RENDERS),
   ].join('\n');
 }
@@ -335,3 +348,111 @@ export function shownRenders(body: string): ShownRender[] {
 
 export const withRendersSection = (body: string, section: string): string =>
   withSection(RENDERS, body, section);
+
+/** A file a test meant as a claim render that neither name pattern takes: named in the PR, unread. */
+export const NEAR_RENDER = /^C[1-9]\d{0,2}-.*\.(png|jpe?g|webp|gif|txt|ya?ml)$/i;
+
+// Text renders: a test may write text instead (an element's markup, its accessibility roles), named
+// for its claim (`C2-close.txt`); its base and head versions are shown as a diff, with no upload.
+
+export const TEXT_FILE = /^(C[1-9]\d{0,2})-[A-Za-z0-9._-]{1,80}\.(txt|ya?ml)$/;
+/** The largest text diffed. */
+export const TEXT_CAP = 256 * 1024;
+const MAX_TEXTS = 8;
+/** What every text render together may add to the PR body, escapes included. */
+const MAX_TEXT_CHARS = 12_000;
+const TEXTS_DATA_OPEN = `<!-- devkit:evidence:${RENDERS}:texts `;
+const textSchema = z.strictObject({
+  /** The PR head whose red/green run wrote it. */
+  head: z.string().optional(),
+  name: z.string().regex(TEXT_FILE),
+  claim: claimIdSchema,
+  before: z.boolean(),
+  after: z.boolean(),
+  /** Byte for byte, a byte-order mark included. */
+  same: z.boolean(),
+  /** Lines only on one side, counted before the diff is cut, or why none are (see TextChanges). */
+  changes: z.union([z.number().int().nonnegative(), z.enum(['too-many', 'line-ends'])]),
+  /** Unified lines: ' ' kept, '-' only on the base, '+' only on the head, ' …' for skipped lines. */
+  diff: z.array(z.string()),
+});
+export type TextRender = z.infer<typeof textSchema>;
+
+/** The base and head text of one claim render as a bounded unified diff (null: that run wrote none). */
+export function textRender(
+  name: string,
+  claim: string,
+  before: string | null,
+  after: string | null,
+): TextRender {
+  const same = before !== null && after !== null && before === after;
+  return {
+    name,
+    claim,
+    before: before !== null,
+    after: after !== null,
+    same,
+    ...textDiff(before, after),
+  };
+}
+
+/** What a text render's two versions amount to, the one wording every place that shows it uses. */
+export function textState(text: TextRender): string {
+  if (text.same) return 'the same on the base and the head';
+  if (!text.before) return 'only the head run wrote it';
+  if (!text.after) return 'only the base run wrote it';
+  if (text.changes === 'too-many') return 'too different to show line by line';
+  if (text.changes === 'line-ends')
+    return 'different only in line endings, a final newline or a byte-order mark';
+  return `${text.changes} line${text.changes === 1 ? '' : 's'} removed or added`;
+}
+
+/** Keeps a byte-order mark, so two texts that differ only by one are never called the same. */
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** One claim file's bytes from each run, and how many texts, and characters, are already shown. */
+export interface TextSides {
+  /** A run's file size in bytes, or null when that run wrote none; read before any file is. */
+  size: (run: 'red' | 'green') => number | null;
+  read: (run: 'red' | 'green') => Buffer;
+  shown: number;
+  used: number;
+}
+
+/** A text to show and the characters it adds, or why it is left out. */
+export interface PlannedText {
+  render: TextRender | null;
+  size: number;
+  why: string | null;
+}
+
+/** The text render of one claim file's base and head bytes, or why it is left out: past the texts'
+ * limits, too large, or not UTF-8 (two different non-UTF-8 files would decode alike). */
+export function planText(name: string, claim: string, sides: TextSides): PlannedText {
+  const out = (why: string): PlannedText => ({ render: null, size: 0, why });
+  // Both limits are checked from sizes alone, so a file past either is never read.
+  if (sides.shown >= MAX_TEXTS) return out(`over ${MAX_TEXTS} texts`);
+  const [red, green] = [sides.size('red'), sides.size('green')];
+  if (Math.max(red ?? 0, green ?? 0) > TEXT_CAP) return out(`over ${TEXT_CAP / 1024} KB`);
+  let text: [string | null, string | null];
+  try {
+    text = [
+      red === null ? null : UTF8.decode(sides.read('red')),
+      green === null ? null : UTF8.decode(sides.read('green')),
+    ];
+  } catch {
+    return out('not UTF-8 text');
+  }
+  const render = textRender(name, claim, ...text);
+  // Sized as written: stamped with the head that wrote it, a sha-256 head at its longest.
+  const size = commentLine(TEXTS_DATA_OPEN, [{ ...render, head: '0'.repeat(64) }]).length;
+  return sides.used + size > MAX_TEXT_CHARS
+    ? out(`over the ${MAX_TEXT_CHARS} characters texts may add to the PR body`)
+    : { render, size, why: null };
+}
+
+const storedTexts = z.array(textSchema);
+
+/** The text renders the PR body records. */
+export const shownTexts = (body: string): TextRender[] =>
+  readCommentJson(sectionOf(RENDERS, body), TEXTS_DATA_OPEN, storedTexts) ?? [];
