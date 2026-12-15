@@ -165,7 +165,7 @@ function testVerdict(claim: Claim, data: ClaimData): Verdict {
   if (both.length) {
     const rest = ran.length - both.length;
     const others = rest
-      ? `; ${tests(rest, 'was skipped or absent on the base', 'were skipped or absent on the base')}`
+      ? `; ${tests(rest, 'was skipped or absent on one run', 'were skipped or absent on one run')}`
       : '';
     return verdict(
       '☑️',
@@ -178,7 +178,7 @@ function testVerdict(claim: Claim, data: ClaimData): Verdict {
     return verdict(
       '⚪',
       'Not red to green',
-      `${tests(ran.length, 'was skipped or absent on the base', 'were skipped or absent on the base')}`,
+      `${tests(ran.length, 'was skipped or absent on one run', 'were skipped or absent on one run')}`,
       'not red to green',
     );
   return verdict(

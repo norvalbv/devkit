@@ -336,9 +336,22 @@ describe('refreshClaims', () => {
         test('src/new.test.tsx', 'saves', 'passed'),
       ]),
     };
-    expect(refreshClaims(shipped(BODY, skipped), HEAD)).toContain(
-      '☑️ **Does not show the change** · 1 test passes on the base too; 1 test was skipped or absent on the base',
-    );
+    const said =
+      '☑️ **Does not show the change** · 1 test passes on the base too; 1 test was skipped or absent on one run';
+    expect(refreshClaims(shipped(BODY, skipped), HEAD)).toContain(said);
+    // Skipped on the head instead: the wording names no side it cannot know.
+    const headSkip: RegressionEvidence = {
+      ...skipped,
+      red: operand([
+        test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+        test('src/new.test.tsx', 'saves', 'passed'),
+      ]),
+      green: operand([
+        test('src/toolbar.test.tsx', 'grows the close target', 'passed'),
+        test('src/new.test.tsx', 'saves', 'skipped'),
+      ]),
+    };
+    expect(refreshClaims(shipped(BODY, headSkip), HEAD)).toContain(said);
   });
 
   it('shows the QA stills a flow step tagged with the claim, and asks for a tag it lacks', () => {

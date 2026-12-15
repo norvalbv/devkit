@@ -109,12 +109,12 @@ function testVerdict(claim, data) {
     if (both.length) {
         const rest = ran.length - both.length;
         const others = rest
-            ? `; ${tests(rest, 'was skipped or absent on the base', 'were skipped or absent on the base')}`
+            ? `; ${tests(rest, 'was skipped or absent on one run', 'were skipped or absent on one run')}`
             : '';
         return verdict('☑️', 'Does not show the change', `${tests(both.length, 'passes on the base too', 'pass on the base too')}${others}`, 'passes on the base too');
     }
     if (ran.length)
-        return verdict('⚪', 'Not red to green', `${tests(ran.length, 'was skipped or absent on the base', 'were skipped or absent on the base')}`, 'not red to green');
+        return verdict('⚪', 'Not red to green', `${tests(ran.length, 'was skipped or absent on one run', 'were skipped or absent on one run')}`, 'not red to green');
     return verdict('⚠️', 'No test matches', 'the Tests: line names no recorded test', 'no test matches');
 }
 /** The before/after images the claim's tests wrote, one verdict each, the table kept in view. */
