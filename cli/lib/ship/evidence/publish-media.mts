@@ -30,6 +30,7 @@ import {
   type MediaPlan,
   mediaUrls,
   planMedia,
+  RAN_OTHER_CODE,
   RENDER_FILE,
   RENDERS,
   TEXT_FILE,
@@ -113,13 +114,13 @@ function changedPaths(root: string, base: string, head: string): string[] {
   return out.split('\0').filter(Boolean);
 }
 
-/** The PR's paths where the captured working tree differs from the shipped commit (none: the
+/** The PR's paths where the captured working tree differs from `head`, a commit or tree (none: the
  * recording shows this PR's code), or null when that cannot be read. */
-function drifted(
+export function drifted(
   root: string,
   tree: string | null,
   head: string,
-  paths: string[],
+  paths: readonly string[],
 ): string[] | null {
   if (!tree || paths.length === 0) return null;
   const specs = paths.map((path) => `:(literal)${path}`);
@@ -135,15 +136,15 @@ const listed = (paths: string[]): string =>
     .join(', ')}${paths.length > 3 ? ` +${paths.length - 3} more` : ''}`;
 
 function driftNote(off: string[] | null): string | null {
-  if (off === null) return 'it ran different code than this PR ships; rerun `devkit machine run`';
+  if (off === null) return `${RAN_OTHER_CODE}; rerun \`devkit machine run\``;
   if (off.length === 0) return null;
-  return `it ran different code than this PR ships at ${listed(off)}; bring those to the PR head, then rerun the flow`;
+  return `${RAN_OTHER_CODE} at ${listed(off)}; bring those to the PR head, then rerun the flow`;
 }
 
 /** A manifest is a local file anyone can edit: only a plain file name inside the evidence dir, and a
  * hex tree id (never an option git would parse), may reach the copy, the git call and the upload. */
 const SAFE_FILE = /^(?!\.\.?$)[A-Za-z0-9._-]+$/;
-const SAFE_TREE = /^[0-9a-f]{40,64}$/;
+export const SAFE_TREE = /^[0-9a-f]{40,64}$/;
 
 function eligibility(
   root: string,
@@ -217,7 +218,7 @@ function attachFresh(
   const failed = plan.picks.filter((entry) => !urls.has(shortSha(entry)));
   const notes = [...plan.notes, ...failed.map(uploadFailed)];
   const settled = finalBody(
-    withQaSection(after.body, renderQaSection({ picks: plan.picks, notes }, urls)),
+    withQaSection(after.body, renderQaSection({ ...plan, notes }, urls)),
     args.head,
   );
   if (settled !== after.body) writeBody(repo, pr, settled);
@@ -239,7 +240,7 @@ function withoutRetries(
   const note = (e: EvidenceEntry) =>
     `\`${e.file}\`: its upload failed on an earlier ship and is never retried; rerun the flow`;
   const picks = plan.picks.filter((entry) => !failed.includes(entry));
-  return { picks, notes: [...plan.notes, ...failed.map(note)] };
+  return { ...plan, picks, notes: [...plan.notes, ...failed.map(note)] };
 }
 
 interface Planned {

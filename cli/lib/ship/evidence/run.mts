@@ -40,13 +40,9 @@ import {
   verdictUnavailable,
   withoutClaimRegions,
 } from './block.mts';
-import { claimProblems, parseClaims, testsDataLine } from './claims.mts';
-import {
-  type EvidenceConfig,
-  expandCommand,
-  readClaimsConfig,
-  readEvidenceConfig,
-} from './config.mts';
+import { claimsCheck } from './claim-regions/check.mts';
+import { parseClaims, testsDataLine } from './claims.mts';
+import { type EvidenceConfig, expandCommand, readEvidenceConfig } from './config.mts';
 import { type EvidenceOutcome, inconclusive, notRun, outcomeFromRegression } from './outcome.mts';
 import { finalBody, publishBody, type PublishResult, readPull } from './pr-body.mts';
 import { publishMedia, publishRenders, withPrEvidenceLock } from './publish-media.mts';
@@ -389,8 +385,17 @@ async function main(argv: string[]): Promise<void> {
     started: { type: 'string' },
     'keep-in': { type: 'string' },
     'skipped-commit': { type: 'string' },
+    'pr-branch': { type: 'string' },
   } as const;
-  const { values } = parseArgs({ args: rest, options, strict: true });
+  // Positionals are claims-check's briefed paths, after its `--`; any other command refuses them.
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options,
+    strict: true,
+    allowPositionals: true,
+  });
+  if (positionals.length && command !== 'claims-check')
+    throw new Error(`${command}: unexpected argument '${positionals[0]}'`);
   if (command === 'body') {
     const caller = readFileSync(0, 'utf8');
     const pull = values.pr ? readPull(required(values, 'repo'), values.pr) : null;
@@ -401,19 +406,12 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   if (command === 'claims-check') {
-    const config = readClaimsConfig(values.cwd ?? process.cwd());
-    if (config.problem) console.error(`ship: claims are not required, since ${config.problem}`);
-    const problems = claimProblems(readFileSync(0, 'utf8'), config.require);
-    if (!problems.length) return;
-    console.error(
-      [
-        'ship: the PR body states its changes as claims, and some need fixing first:',
-        ...problems.map((problem) => `  - ${problem}`),
-        'Nothing was committed, pushed or recorded: fix the body and re-run the same command. The',
-        'claims template is in the using-devkit skill.',
-      ].join('\n'),
+    process.exitCode = claimsCheck(
+      readFileSync(0, 'utf8'),
+      values.cwd ?? process.cwd(),
+      positionals,
+      values['pr-branch'] ?? null,
     );
-    process.exitCode = 1;
     return;
   }
   if (command === 'ui-item') {

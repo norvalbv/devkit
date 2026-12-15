@@ -6,7 +6,14 @@ import {
   type RegressionTestResult,
 } from '../../baseline-status/regression/evidence.mts';
 import { callerText, renderEvidenceBlock, withSection } from './block.mts';
-import { renderRendersSection, textRender, withRendersSection } from './media.mts';
+import type { EvidenceEntry } from '../../machine/manifest.mts';
+import {
+  RAN_OTHER_CODE,
+  renderQaSection,
+  renderRendersSection,
+  textRender,
+  withRendersSection,
+} from './media.mts';
 import { refreshClaims } from './claim-regions/regions.mts';
 import { claimProblems, parseClaims, testsDataLine } from './claims.mts';
 import { BODY_LIMIT, finalBody } from './pr-body.mts';
@@ -448,6 +455,48 @@ describe('refreshClaims', () => {
       ].join('\n'),
     );
     expect(body).not.toMatch(/0 lines|<summary>Diff<\/summary>/);
+  });
+
+  it('says a tagged QA still is stale when its flow ran code this PR has since changed', () => {
+    const entry: EvidenceEntry = {
+      file: 'logo.step2-choose.png',
+      kind: 'screenshot',
+      flow: 'logo',
+      passed: true,
+      sourceHead: HEAD,
+      dirty: false,
+      tree: 'd'.repeat(40),
+      sha256: 'e'.repeat(64),
+      bytes: 10,
+      capturedAt: '2026-12-14T00:00:00.000Z',
+      step: { number: 2, title: 'Choose the tile', claims: ['C1'] },
+    };
+    const left = (reason: string) =>
+      refreshClaims(
+        withSection(
+          'qa',
+          shipped(),
+          renderQaSection({ picks: [], notes: [], left: [{ entry, reason }] }, new Map()),
+        ),
+        HEAD,
+      );
+    const body = left(`${RAN_OTHER_CODE} at \`src/a.tsx\`; bring those to the PR head`);
+    expect(body).toContain(
+      '> ⚠️ **Stale** · logo step 2 ran code this PR has since changed: re-run the flow',
+    );
+    expect(body).toContain(
+      '| ✅ | **C1** · The top bar can show the shop logo as a rounded tile | tested · QA still stale |',
+    );
+    expect(left('its flow failed')).toContain(
+      '> ⚠️ **Not shown** · logo step 2 is not in the PR: its flow failed',
+    );
+    // Another flow's still for the same claim, still uploading, is what the claim says.
+    const other = { ...entry, file: 'menu.step2-choose.png', flow: 'menu', sha256: 'f'.repeat(64) };
+    const plan = { picks: [other], notes: [], left: [{ entry, reason: RAN_OTHER_CODE }] };
+    const qa = renderQaSection(plan, new Map([['f'.repeat(12), './menu.step2-choose.png']]));
+    expect(refreshClaims(withSection('qa', shipped(), qa), HEAD)).toContain(
+      'its QA still is still being uploaded',
+    );
   });
 
   it('drops a pasted claim region from caller text before ship writes it', () => {

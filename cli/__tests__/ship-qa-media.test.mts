@@ -134,8 +134,15 @@ function shipped(attach = true) {
 }
 
 /** A passing `click` flow captured on `tree`, as `devkit machine run` writes it; `keep` adds it to the
- * flows already recorded. */
-function captured(root: string, tree: string, flow = 'click', passed = true, keep = false): void {
+ * flows already recorded, and `claims` tags its still as step 1 showing them. */
+function captured(
+  root: string,
+  tree: string,
+  flow = 'click',
+  passed = true,
+  keep = false,
+  claims: string[] = [],
+): void {
   const dir = evidenceDir(root);
   mkdirSync(dir, { recursive: true });
   const files = [`${flow}.webm`, `${flow}.final.png`];
@@ -149,7 +156,9 @@ function captured(root: string, tree: string, flow = 'click', passed = true, kee
       tree,
       capturedAt: '2026-10-23T00:00:00.000Z',
     };
-    return { file, kind, flow, passed, sha256, bytes: 16, ...facts };
+    const entry = { file, kind, flow, passed, sha256, bytes: 16, ...facts };
+    const step = { number: 1, title: 'final', claims };
+    return kind === 'screenshot' && claims.length ? { ...entry, step } : entry;
   });
   const kept = keep ? JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).entries : [];
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ entries: [...kept, ...entries] }));
@@ -221,6 +230,22 @@ describe('ship attaches the QA capture to the PR', () => {
     expect(read().body).toContain(
       '`click`: not uploaded, it ran different code than this PR ships at `src/page.html`',
     );
+  });
+
+  it('says under the claim that a still ran older code, alone and beside a fresh upload', () => {
+    const { root, head, read } = shipped();
+    const state = z.string().parse(process.env.FAKE_GH_STATE);
+    const body = '### C1 · The page says after\nShown: QA step 1\n';
+    writeFileSync(state, JSON.stringify({ ...read(), body }));
+    captured(root, git(root, ['rev-parse', 'HEAD~1^{tree}']), 'old', true, false, ['C1']);
+    publishMedia(args(root, head));
+    const stale = '> ⚠️ **Stale** · old step 1 ran code this PR has since changed: re-run the flow';
+    expect(read().body).toContain(stale);
+    // The upload path settles the body from GitHub's copy: the stale still is said there too.
+    captured(root, git(root, ['rev-parse', 'HEAD^{tree}']), 'new', true, true);
+    publishMedia(args(root, head));
+    expect(read().attachCalls).toBe(1);
+    expect(read().body).toContain(stale);
   });
 
   it('does not attach a capture already attached to another PR', () => {

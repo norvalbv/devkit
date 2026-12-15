@@ -29,6 +29,8 @@ const taggedSchema = z.array(
     step: z.number().int().positive(),
     title: z.string(),
     claims: z.array(claimIdSchema).min(1),
+    /** Why the still is not in the PR: it ran other code, its flow failed. */
+    left: z.string().optional(),
   }),
 );
 /** A still a flow step tagged with PR claims, with its uploaded URL, or null while its upload is
@@ -43,9 +45,15 @@ const IMAGE_CAP = 10 * MB;
 const MAX_FILES = 16;
 const MAX_SHOTS = 4;
 
+/** How a reason for leaving a flow out opens when its capture ran other code than the PR ships. */
+export const RAN_OTHER_CODE = 'it ran different code than this PR ships';
+
 export interface MediaPlan {
   picks: EvidenceEntry[];
   notes: string[];
+  /** Claim-tagged stills of flows left out, with why, so their claims say so; every rebuild of a plan
+   * carries it, or a stale still would read as never recorded. */
+  left: { entry: EvidenceEntry; reason: string }[];
 }
 
 /** Why a passing capture may not go to this PR, or null when it may. */
@@ -112,7 +120,11 @@ export function planMedia(
   const picks = fits
     .slice(0, MAX_FILES)
     .sort((a, b) => flows.indexOf(a.flow) - flows.indexOf(b.flow));
-  return { picks, notes };
+  const left = entries.flatMap((entry) => {
+    const reason = out.get(entry.flow);
+    return reason && entry.step?.claims.length ? [{ entry, reason }] : [];
+  });
+  return { picks, notes, left };
 }
 
 /** A flow's captures come from one run, so its provenance is said once, above them. */
@@ -189,7 +201,7 @@ export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, strin
     mediaLine(entry, refs.get(shortSha(entry)) ?? ''),
     '',
   ]);
-  const tagged = shown.flatMap((entry) => {
+  const still = (entry: EvidenceEntry) => {
     const step = stepOf(entry);
     return step?.claims.length
       ? [
@@ -202,7 +214,13 @@ export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, strin
           },
         ]
       : [];
-  });
+  };
+  const tagged = [
+    ...shown.flatMap(still),
+    ...plan.left.flatMap(({ entry, reason }) =>
+      still(entry).map((kept) => ({ ...kept, left: reason })),
+    ),
+  ];
   return [
     QA_BEGIN,
     ...details(qaSummary(shown), [
