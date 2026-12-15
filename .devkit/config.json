@@ -1,6 +1,6 @@
 {
   "stack": "node-service",
-  "devkitRef": "v0.77.1",
+  "devkitRef": "v0.78.0",
   "initVersion": 2,
   "pkgRel": "",
   "standalone": false,
