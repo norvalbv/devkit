@@ -18,11 +18,14 @@ import { telemetrySink } from '../../../../gate-engine/judge/run-context.mjs';
 import { ATTEMPT, readShipEvents } from '../digest/gate-digest.mjs';
 import { readJson } from '../../fs-helpers.mjs';
 import { errorMessage } from '../review/shared/common.mjs';
-import { carryEvidenceBlock, readEvidenceBlock, renderEvidenceBlock, replaceKeepingSections, verdictUnavailable, } from './block.mjs';
+import { carryEvidenceBlock, readEvidenceBlock, renderEvidenceBlock, replaceKeepingSections, verdictUnavailable, withoutClaimRegions, } from './block.mjs';
+import { claimsCheck } from './claim-regions/check.mjs';
+import { parseClaims, testsDataLine } from './claims.mjs';
 import { expandCommand, readEvidenceConfig } from './config.mjs';
 import { inconclusive, notRun, outcomeFromRegression } from './outcome.mjs';
-import { publishBody, readPull } from './pr-body.mjs';
-import { publishMedia, withPrEvidenceLock } from './publish-media.mjs';
+import { finalBody, publishBody, readPull } from './pr-body.mjs';
+import { publishMedia, publishRenders, withPrEvidenceLock } from './publish-media.mjs';
+import { handOffRenders, rendersHandoff } from './renders/handoff.mjs';
 import { buildRedCommit, classifyChange, prBase, treeOf } from './red-ref.mjs';
 import { reviewerNotes, upsertNotes } from './reviewer-notes.mjs';
 import { withUiItem } from './ui-item.mjs';
@@ -198,7 +201,10 @@ export async function publish(args) {
         outcome: produced.outcome,
         env,
     });
-    const block = renderEvidenceBlock(produced.outcome, produced.evidence, verdict);
+    // The tests each claim names are stored first, so its region can say how they ran.
+    const claims = parseClaims(withoutClaimRegions(pull.body));
+    const testsLine = testsDataLine(produced.evidence, head, claims);
+    const block = renderEvidenceBlock(produced.outcome, produced.evidence, verdict, testsLine);
     const write = () => publishBody(repo, pr, head, (body) => replaceKeepingSections(body, block));
     const result = withPrEvidenceLock(cwd, { repo, pr }, write, LOCK_WAIT_MS);
     const { status, reason, detail } = produced.outcome;
@@ -207,6 +213,18 @@ export async function publish(args) {
         : '';
     console.error(`evidence: ${status}${reason ? ` (${reason})` : ''}: ${detail} [PR body ${result}${edit}]`);
     const { outcome, tests } = produced;
+    // The renders step uploads these after the evidence dir is gone; it is not this step's to wait on.
+    const dir = produced.evidenceDir;
+    if (dir && result === 'written') {
+        // Under the PR lock the renders step reads it under, so a later capture never swaps it mid-read.
+        const handOff = () => handOffRenders(dir, rendersHandoff(cwd, repo, pr, head));
+        try {
+            withPrEvidenceLock(cwd, { repo, pr }, handOff, LOCK_WAIT_MS);
+        }
+        catch (error) {
+            console.error(`evidence: the claim renders were not handed off: ${errorMessage(error)}`);
+        }
+    }
     keepEvidence(produced.evidenceDir, args.keepIn, status === 'captured');
     return { outcome, tests, publish: result, verdict: verdict?.verdict?.verdict ?? null };
 }
@@ -280,13 +298,28 @@ async function main(argv) {
         started: { type: 'string' },
         'keep-in': { type: 'string' },
         'skipped-commit': { type: 'string' },
+        'pr-branch': { type: 'string' },
     };
-    const { values } = parseArgs({ args: rest, options, strict: true });
+    // Positionals are claims-check's briefed paths, after its `--`; any other command refuses them.
+    const { values, positionals } = parseArgs({
+        args: rest,
+        options,
+        strict: true,
+        allowPositionals: true,
+    });
+    if (positionals.length && command !== 'claims-check')
+        throw new Error(`${command}: unexpected argument '${positionals[0]}'`);
     if (command === 'body') {
         const caller = readFileSync(0, 'utf8');
-        const current = values.pr ? readPull(required(values, 'repo'), values.pr).body : '';
+        const pull = values.pr ? readPull(required(values, 'repo'), values.pr) : null;
+        const current = pull?.body ?? '';
         const body = carryEvidenceBlock(caller, current);
-        process.stdout.write(withUiItem(body, current, uiEvidenceDetail(process.env)));
+        const next = withUiItem(body, current, uiEvidenceDetail(process.env));
+        process.stdout.write(finalBody(next, pull?.headRefOid ?? null));
+        return;
+    }
+    if (command === 'claims-check') {
+        process.exitCode = claimsCheck(readFileSync(0, 'utf8'), values.cwd ?? process.cwd(), positionals, values['pr-branch'] ?? null);
         return;
     }
     if (command === 'ui-item') {
@@ -304,6 +337,15 @@ async function main(argv) {
         withPrEvidenceLock(source, { repo, pr }, media, LOCK_WAIT_MS);
         return;
     }
+    if (command === 'publish-renders') {
+        const [cwd, repo, pr, head] = ['cwd', 'repo', 'pr', 'head'].map((name) => required(values, name));
+        const handoff = rendersHandoff(cwd, repo, pr, head);
+        const publishing = () => publishRenders({ repo, pr, head, handoff });
+        const said = withPrEvidenceLock(cwd, { repo, pr }, publishing, LOCK_WAIT_MS);
+        for (const line of said)
+            console.error(`evidence: renders: ${line}`);
+        return;
+    }
     if (command === 'notes') {
         const [repo, pr, head] = ['repo', 'pr', 'head'].map((name) => required(values, name));
         if (resolveGuardConfig(values.cwd ?? process.cwd()).review.prNotes !== false)
@@ -311,7 +353,7 @@ async function main(argv) {
         return;
     }
     if (command !== 'publish')
-        throw new Error('usage: run.mts budget <dir> | publish … | publish-media … | notes … | body … | ui-item …');
+        throw new Error('usage: run.mts budget <dir> | publish … | publish-media … | publish-renders … | notes … | body … | claims-check … | ui-item …');
     // The step's start, from the shell, so a fallback run after a killed one times the whole step.
     const started = Number(values.started) * 1000;
     const run = {

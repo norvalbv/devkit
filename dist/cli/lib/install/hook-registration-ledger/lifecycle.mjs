@@ -1,66 +1,22 @@
 import { isAgentProvider } from '../agent-assets/agent-providers.mjs';
 import { decodeHookRegistrationLedger, hookRegistrationDestination, } from './codec.mjs';
 import { dataRecord, exactData } from './plain-data.mjs';
+import { nativeProjection, scopeAnchor } from './projection.mjs';
 import { HOOK_REGISTRATIONS } from './registrations.mjs';
 export { withAgentAssetLifecycleLock } from '../agent-asset-manifest/lock.mjs';
 export { readHookRegistrationLedger, writeHookRegistrationLedger } from './codec.mjs';
 const TRUSTED_PROJECTIONS = new WeakSet();
-const RUNNER_RE = /^(node|bash)\s+/;
-const CLAUDE_PROJECT_DIR_RE = /"\$CLAUDE_PROJECT_DIR"?\/?/g;
-const CURSOR_EVENT = {
-    PreToolUse: { Bash: 'beforeShellExecution' },
-    PostToolUse: { Bash: 'afterShellExecution', 'Edit|Write|MultiEdit': 'afterFileEdit' },
-    Stop: { '': 'stop' },
-    PreCompact: { '': 'preCompact' },
-};
 const emptyEntries = () => [];
-function codexCommand(command) {
-    return command
-        .replaceAll('$CLAUDE_PROJECT_DIR', '$(git rev-parse --show-toplevel)')
-        .replaceAll('.claude/hooks/', '.codex/hooks/');
-}
-function cursorCommand(command) {
-    return command
-        .replace(RUNNER_RE, '')
-        .replace(CLAUDE_PROJECT_DIR_RE, '')
-        .replaceAll('.claude/hooks/', '.cursor/hooks/')
-        .replaceAll('"', '')
-        .trim();
-}
-export function nativeProjection(provider, registration) {
-    if (registration.providers && !registration.providers.includes(provider))
-        return null;
-    const { event, matcher, command } = registration;
-    if (provider === 'claude')
-        return { event, matcher, command };
-    if (provider === 'codex')
-        return {
-            event,
-            matcher: matcher || null,
-            command: codexCommand(command),
-        };
-    if (registration.cursorEvent === null)
-        return null;
-    if (registration.cursorEvent)
-        return {
-            event: registration.cursorEvent,
-            matcher: registration.cursorMatcher || null,
-            command: cursorCommand(command),
-        };
-    const cursorEvent = CURSOR_EVENT[event]?.[matcher];
-    return cursorEvent
-        ? { event: cursorEvent, matcher: null, command: cursorCommand(command) }
-        : null;
-}
 /** Derive the only trusted ownership candidates: current bundled registrations, provider-native. */
-export function projectHookRegistrations(componentIds, targets, installScope) {
+export function projectHookRegistrations(componentIds, targets, installScope, home) {
     const entries = [];
+    const anchor = scopeAnchor(installScope, home);
     for (const ownerId of new Set(componentIds)) {
         for (const registration of HOOK_REGISTRATIONS[ownerId] ?? []) {
             for (const provider of new Set(targets)) {
                 if (!isAgentProvider(provider))
                     throw new Error('hook registration target is invalid');
-                const native = nativeProjection(provider, registration);
+                const native = nativeProjection(provider, registration, anchor);
                 if (!native)
                     continue;
                 entries.push({
@@ -111,8 +67,8 @@ function sameOwnershipKey(left, right) {
         left.destinationRel === right.destinationRel);
 }
 /** Transfer exact same-destination ownership when package/overlay scope changes. */
-export function transferHookRegistrationScope(entries, provider, installScope) {
-    const expected = projectHookRegistrations(Object.keys(HOOK_REGISTRATIONS), [provider], installScope).entries;
+export function transferHookRegistrationScope(entries, provider, installScope, home) {
+    const expected = projectHookRegistrations(Object.keys(HOOK_REGISTRATIONS), [provider], installScope, home).entries;
     return entries.map((entry) => expected.find((candidate) => sameOwnershipKey(entry, candidate) && exactEntry({ ...entry, installScope }, candidate)) ?? entry);
 }
 function canonicalLedger(ledger) {

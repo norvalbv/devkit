@@ -45,7 +45,7 @@ function hasEstimatedCrap(complexity) {
     return Array.isArray(findings) && findings.some(isEstimatedCrapOnly);
 }
 /** The remedy is the devkit step that feeds ship's FALLOW_COVERAGE, not fallow's own command. */
-const ESTIMATED_CRAP_REMEDY = ' (CRAP estimated, no coverage: run `devkit coverage-run <their tests>` in this checkout, then re-ship)';
+const ESTIMATED_CRAP_REMEDY = ' (CRAP estimated: measure it with a full `devkit coverage-run` in this checkout, then re-ship)';
 /** A field fallow reshaped reads as absent, so one odd finding never costs the whole report. */
 const loose = (schema) => schema.optional().catch(undefined);
 const Text = loose(z.string().min(1));

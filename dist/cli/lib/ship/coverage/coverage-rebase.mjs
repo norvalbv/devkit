@@ -5,7 +5,7 @@ import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { coverageMapSchema, deriveForeignRoot, rebaseCoverageMap, scopedRunArgs, trackedPaths, } from '../../../../gate-engine/coverage/fallow-copy.mjs';
+import { coverageMapSchema, deriveForeignRoot, rebaseCoverageMap, scopedRunArgs, staleCoverage, staleNotice, trackedPaths, withoutKeys, } from '../../../../gate-engine/coverage/fallow-copy.mjs';
 import { REPORT_NAME } from '../../../../gate-engine/coverage/produce.mjs';
 import { readArtifact } from '../../../../gate-engine/coverage/provenance.mjs';
 /** Write `source`'s map, rekeyed onto `wt`, to a NEW `outFile`; a scoped run's loaded-but-unrun files
@@ -20,16 +20,34 @@ export function rebaseWorktreeCoverage(wt, source, outFile) {
         writeFileSync(outFile, '{}', { flag: 'wx' });
         return { scopedArgs };
     }
+    const stale = staleCoverage(wt, source, artifact) ?? undefined;
     const parsed = coverageMapSchema.safeParse(JSON.parse(artifact.bytes));
     if (!parsed.success)
         throw new Error(`${report}: ${z.prettifyError(parsed.error)}`);
-    const map = parsed.data;
     const wtRoot = realpathSync(wt);
-    const root = deriveForeignRoot(Object.keys(map), trackedPaths(wt), wtRoot);
-    if (root === null)
-        return null;
-    writeFileSync(outFile, JSON.stringify(rebaseCoverageMap(map, root, wtRoot)), { flag: 'wx' });
-    return { root };
+    const root = deriveForeignRoot(Object.keys(parsed.data), trackedPaths(wt), wtRoot);
+    const keys = stale?.keys ?? [];
+    if (root === null && keys.length === 0)
+        return stale ? { root, stale } : null;
+    const map = withoutKeys(parsed.data, keys);
+    const copy = root === null ? map : rebaseCoverageMap(map, root, wtRoot);
+    writeFileSync(outFile, JSON.stringify(copy), { flag: 'wx' });
+    return { root, stale };
+}
+/** stdout for the shell: the rekeyed root, `pruned` when only stale keys were dropped, or nothing. */
+function printResult(result) {
+    if (result === null)
+        return;
+    if ('scopedArgs' in result) {
+        process.stdout.write(`scoped ${result.scopedArgs.join(' ')}\n`);
+        return;
+    }
+    if (result.stale)
+        process.stderr.write(`devkit ship: ${staleNotice(result.stale)}\n`);
+    if (result.root !== null)
+        process.stdout.write(`${result.root}\n`);
+    else if (result.stale?.keys.length)
+        process.stdout.write('pruned\n');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
     const [wt, source, outFile] = process.argv.slice(2);
@@ -37,11 +55,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
         if (!wt || !source || !outFile) {
             throw new Error('usage: coverage-rebase <worktree> <linked-coverage-dir> <out-file>');
         }
-        const result = rebaseWorktreeCoverage(wt, source, outFile);
-        if (result && 'root' in result)
-            process.stdout.write(`${result.root}\n`);
-        else if (result)
-            process.stdout.write(`scoped ${result.scopedArgs.join(' ')}\n`);
+        printResult(rebaseWorktreeCoverage(wt, source, outFile));
     }
     catch (error) {
         process.stderr.write(`devkit ship: coverage paths not rebased (${error instanceof Error ? error.message : String(error)}) — fallow may score CRAP without measured coverage\n`);

@@ -29,7 +29,7 @@ export function processStartIdentity(resolve = psProcessStart) {
     return (resolve(process.pid)?.replace(/^/, 'ps:') ??
         `node:${Math.round(Date.now() - process.uptime() * 1_000)}`);
 }
-function processIsAlive(pid) {
+export function processIsAlive(pid) {
     if (!isProcessId(pid))
         return false;
     try {

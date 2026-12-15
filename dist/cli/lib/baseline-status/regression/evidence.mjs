@@ -4,12 +4,16 @@ import { stripVTControlCharacters } from 'node:util';
 // Schema 1 described the superseded custom-reporter proof payload on the original PR branch.
 // Schema 2 overclaimed caller preservation beyond the two samples the portable command observes.
 // Schema 3 counted a red file that failed to load as red evidence.
-export const REGRESSION_EVIDENCE_SCHEMA = 4;
+// Schema 4 kept failures only, so a passing test could not be named per PR claim.
+export const REGRESSION_EVIDENCE_SCHEMA = 5;
 export const SKIPPED_ON_GREEN = 'every red-failing test was skipped on green';
 // A repeated name keeps its worst outcome, so a later pass never hides an earlier failure.
 const OUTCOME_RANK = { passed: 0, skipped: 1, failed: 2 };
 /** The most failures, and the most file errors, a report summary keeps per run. */
 export const MAX_FAILURES = 10;
+/** The most tests a run's summary names, the rest counted: well above a PR's own test files, so the
+ * PR body's smaller, claim-first selection is what decides which tests a claim can name. */
+export const MAX_TEST_RESULTS = 2000;
 const MAX_FAILURE_CHARS = 600;
 const MAX_FAILURE_NAME_CHARS = 240;
 /** A V8 stack frame: a line opening `at` that ends in its `:line:column` location. */
@@ -110,6 +114,23 @@ export function boundedText(value, limit, checkoutRoot, dependencySource) {
     const normalized = scrubRoots(value, checkoutRoot, dependencySource).replace(/\s+/g, ' ').trim();
     return normalized.length > limit ? `${normalized.slice(0, limit - 1)}…` : normalized;
 }
+/** A report names files absolutely; inside a clone they read `<checkout>/<repository path>`. */
+const CHECKOUT_PREFIX = /^<checkout>\//;
+/** One assertion as a result: names and message bounded like a failure summary's. */
+function testResult(file, fullName, assertion, status, bound) {
+    const result = {
+        file,
+        fullName,
+        name: bound(assertion.fullName, MAX_FAILURE_NAME_CHARS) || '(unnamed test)',
+        status,
+    };
+    if (assertion.path)
+        result.path = assertion.path.map((title) => bound(title, MAX_FAILURE_NAME_CHARS));
+    const raw = assertion.failureMessages[0];
+    if (status === 'failed')
+        result.message = bound(raw === undefined ? '(no failure message)' : withoutStack(raw), MAX_FAILURE_CHARS);
+    return result;
+}
 /** A file that failed with no failed assertion: it did not load, or a hook threw before any test. */
 function fileError(file, root, dependencySource) {
     if (file.status !== 'failed' || file.assertionResults.some((a) => a.status === 'failed')) {
@@ -130,6 +151,8 @@ export function parseVitestRegressionReport(json, checkoutRoot, dependencySource
     const failures = [];
     const fileErrors = [];
     const tests = new Map();
+    const results = [];
+    const resultAt = new Map();
     const assertionCounts = {
         total: 0,
         passed: 0,
@@ -142,6 +165,7 @@ export function parseVitestRegressionReport(json, checkoutRoot, dependencySource
         if (error)
             fileErrors.push(error);
         const fileKey = scrubRoots(file.name, checkoutRoot);
+        const relative = fileKey.replace(CHECKOUT_PREFIX, '');
         for (const assertion of file.assertionResults) {
             const { status } = assertion;
             const outcome = status === 'passed' || status === 'failed' ? status : 'skipped';
@@ -149,6 +173,15 @@ export function parseVitestRegressionReport(json, checkoutRoot, dependencySource
             const prior = tests.get(key);
             if (!prior || OUTCOME_RANK[outcome] > OUTCOME_RANK[prior])
                 tests.set(key, outcome);
+            // Roots scrubbed, so red's and green's clones give one test one identity; never clipped.
+            const fullName = scrubRoots(assertion.fullName, checkoutRoot, dependencySource);
+            const result = testResult(relative, fullName, assertion, outcome, (text, limit) => boundedText(text, limit, checkoutRoot, dependencySource));
+            // A repeated name keeps its worst outcome here too, as `tests` does.
+            const at = resultAt.get(key);
+            if (at === undefined)
+                resultAt.set(key, results.push(result) - 1);
+            else if (OUTCOME_RANK[outcome] > OUTCOME_RANK[results[at].status])
+                results[at] = result;
             assertionCounts.total += 1;
             if (assertion.status === 'passed')
                 assertionCounts.passed += 1;
@@ -185,6 +218,8 @@ export function parseVitestRegressionReport(json, checkoutRoot, dependencySource
         failures: failures.slice(0, MAX_FAILURES),
         fileErrors: fileErrors.slice(0, MAX_FAILURES),
         tests,
+        results: results.slice(0, MAX_TEST_RESULTS),
+        resultsOmitted: Math.max(0, results.length - MAX_TEST_RESULTS),
     };
 }
 /** With a report, only an assertion that failed on red and passed on green is red evidence. */
@@ -239,87 +274,4 @@ export function concludeRegression(red, green, tests, callerSamplesMatched, clea
 }
 export function sha256(value) {
     return createHash('sha256').update(value).digest('hex');
-}
-function renderCounts(counts) {
-    if (!counts)
-        return 'not supplied';
-    return `${counts.total} total; ${counts.passed} passed; ${counts.failed} failed; ${counts.skipped} skipped; ${counts.todo} todo`;
-}
-function renderExit(operand) {
-    return operand.signal ? `signal ${operand.signal}` : String(operand.exitCode);
-}
-/** A code span for any text: the fence outruns every backtick run; padding guards edges and ''. */
-export function codeSpan(text) {
-    const longest = Math.max(0, ...(text.match(/`+/g)?.map((run) => run.length) ?? []));
-    const fence = '`'.repeat(longest + 1);
-    const pad = text === '' || /^`|`$/.test(text) ? ' ' : '';
-    return `${fence}${pad}${text}${pad}${fence}`;
-}
-export const inlineJson = (value) => codeSpan(JSON.stringify(stripVTControlCharacters(value)));
-export function fencedJson(value) {
-    const json = JSON.stringify(value, null, 2);
-    const longest = Math.max(0, ...(json.match(/~+/g)?.map((run) => run.length) ?? []));
-    const fence = '~'.repeat(Math.max(3, longest + 1));
-    return `${fence}json\n${json}\n${fence}`;
-}
-function renderFailures(failures, none) {
-    if (failures.length === 0)
-        return `- ${none}`;
-    return failures
-        .map((item) => `- ${inlineJson(item.fullName)} — ${inlineJson(item.message)}`)
-        .join('\n');
-}
-function renderReport(operand, requestedPath) {
-    if (!requestedPath)
-        return 'not requested';
-    if (operand.reportError)
-        return `warning: ${inlineJson(operand.reportError)}`;
-    return operand.reportFile && operand.reportSha256
-        ? `${inlineJson(operand.reportFile)} (SHA-256 \`${operand.reportSha256}\`)`
-        : 'warning: requested report has no retained artifact';
-}
-/** PR-ready view. The JSON and retained logs remain the complete local evidence. */
-export function renderRegressionEvidence(evidence) {
-    const icon = evidence.status === 'captured' ? '✅' : '❌';
-    return `# Regression evidence
-
-${icon} **${evidence.status.toUpperCase()}** — ${evidence.reason}
-
-## Exact experiment
-
-- Red: \`${evidence.red.sha}\` (requested ${inlineJson(evidence.red.requestedRef)})
-- Green: \`${evidence.green.sha}\` (requested ${inlineJson(evidence.green.requestedRef)})
-- Working directory within each clone: ${inlineJson(evidence.command.callerPrefix || '.')}
-- Caller source/Git boundary fingerprints matched: ${evidence.callerBoundarySamples.matched ? 'yes' : 'no'}
-
-Command argv (JSON):
-
-${fencedJson(evidence.command.argv)}
-
-## Results
-
-| Operand | Exit | Test counts | stdout SHA-256 | stderr SHA-256 | command-result SHA-256 |
-| --- | ---: | --- | --- | --- | --- |
-| Red | ${renderExit(evidence.red)} | ${renderCounts(evidence.red.testCounts)} | \`${evidence.red.stdoutSha256}\` | \`${evidence.red.stderrSha256}\` | \`${evidence.red.commandResultSha256}\` |
-| Green | ${renderExit(evidence.green)} | ${renderCounts(evidence.green.testCounts)} | \`${evidence.green.stdoutSha256}\` | \`${evidence.green.stderrSha256}\` | \`${evidence.green.commandResultSha256}\` |
-
-## Optional structured report
-
-- Requested path: ${evidence.command.vitestReport ? inlineJson(evidence.command.vitestReport) : 'not requested'}
-- Red: ${renderReport(evidence.red, evidence.command.vitestReport)}
-- Green: ${renderReport(evidence.green, evidence.command.vitestReport)}
-
-## Structured red failures
-
-${renderFailures(evidence.red.failures, 'No structured red failure details supplied.')}
-
-Red file-level errors (not counted as red evidence):
-
-${renderFailures(evidence.red.fileErrors, 'None.')}
-
-This is attributable execution evidence for the selected command, not automatic proof of causality
-or whole-suite health. Review the red failure against the ticket before publishing this Markdown.
-The complete stdout, stderr, optional Vitest reports, and authoritative JSON are retained beside it.
-${evidence.dependency.mutableStoreException ? 'A caller dependency store was shared and is outside the caller-byte immutability claim; its exact local path is retained only in evidence.json.' : evidence.dependency.source ? 'The caller dependency store was copied independently into each operand; caller dependency bytes were not linked.' : 'No caller dependency store was linked.'}
-`;
 }

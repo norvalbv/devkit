@@ -50,6 +50,8 @@ export function emitMergedLensResults(splitParts, firstModel) {
                 row.model = p.res.model;
             if (p.retried)
                 row.retried = true;
+            if (p.res.failedUnderPass)
+                row.failed_under_pass = true;
             if (p.cached)
                 row.cached = true;
             return row;
@@ -72,6 +74,8 @@ export function emitMergedLensResults(splitParts, firstModel) {
             event.retried = true;
             event.retry_phase = 'deferred';
         }
+        if (parts.some((p) => p.res.failedUnderPass))
+            event.failed_under_pass = true;
         if (merged.waivers?.length)
             event.waivers = merged.waivers;
         // SAFETY: `merged` carries the ReviewOutcome item fields mergeItemVectors just rebuilt.

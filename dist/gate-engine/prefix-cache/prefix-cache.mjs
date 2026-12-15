@@ -34,7 +34,8 @@ import { commitIndexEnv } from '../ratchets/commit-index.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { clearEntries, devkitDataFile, loadEntries, saveEntries } from '../judge/verdict-store.mjs';
+import { clearEntries, devkitDataFile, loadEntries, saveEntries, } from '../judge/verdict-store.mjs';
+import { z } from 'zod';
 import { humanAge } from '../coverage/failures.mjs';
 import { gateConfigFingerprint } from './config-fingerprint.mjs';
 const STORE_FILE = 'prefix-cache.json';
@@ -57,6 +58,12 @@ function shipScoped() {
     return !(t === '' || t === '0' || t === 'false' || t === 'no');
 }
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+const DEGRADED_NOTES = z.array(z.object({ judge: z.string(), detail: z.string() }));
+/** The notes a cached PASS carries; [] for an entry written before them, or a malformed one. */
+export function cachedDegradedNotes(entry) {
+    const notes = DEGRADED_NOTES.safeParse(entry?.degraded);
+    return notes.success ? notes.data : [];
+}
 /**
  * The cache key for the current staged index, or null when it cannot be computed (not a
  * repo, unmerged index, unreadable hook file) — null always means "run the gates".
@@ -110,14 +117,12 @@ export function recordPrefix(cwd, opts = {}) {
     const key = computeKey(cwd, opts);
     if (!key)
         return;
-    saveEntries(devkitDataFile(cwd, STORE_FILE), {
-        [key]: {
-            at: new Date().toISOString(),
-            ...(typeof opts.durationMs === 'number' && Number.isFinite(opts.durationMs)
-                ? { duration_ms: Math.max(0, Math.round(opts.durationMs)) }
-                : {}),
-        },
-    });
+    const entry = { at: new Date().toISOString() };
+    if (typeof opts.durationMs === 'number' && Number.isFinite(opts.durationMs))
+        entry.duration_ms = Math.max(0, Math.round(opts.durationMs));
+    if (opts.degraded?.length)
+        entry.degraded = opts.degraded;
+    saveEntries(devkitDataFile(cwd, STORE_FILE), { [key]: entry });
 }
 /** The line a cache hit prints: every gate it did not re-run, and any bypass flag set for this run.
  * Coverage is absent from the list because a cache hit still runs it. */

@@ -1,3 +1,5 @@
+/** Maps a failed `gh pr checks` exec to the PollResult the wait loop in `wait.mts` reads. */
+import { redactSecrets } from '../redact-secrets.mjs';
 /** A network or GitHub-side fault that heals with time. Anything unlisted stays `gh-failed`. */
 const TRANSPORT = /dial tcp|i\/o timeout|TLS handshake timeout|context deadline exceeded|connection (refused|reset)|no such host|network is unreachable|unexpected EOF|HTTP 5\d\d|rate limit|something went wrong|check your internet connection/i;
 /**
@@ -35,3 +37,8 @@ export function classifyChecksFailure(e) {
         return { kind: 'unavailable', reason: 'gh-unreachable', message: msg };
     return { kind: 'unavailable', reason: 'gh-failed', message: msg };
 }
+/** gh's words for a failed poll, one line, redacted before the ONLY cap (callers pass it uncut)
+ *  so no half-token leaks; the cap counts code points, so an emoji is never split. */
+export const failureDetail = (message) => Array.from(redactSecrets(message.replace(/\s+/g, ' ').trim()))
+    .slice(0, 200)
+    .join('');

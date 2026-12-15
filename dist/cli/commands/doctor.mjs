@@ -13,6 +13,7 @@ import { check } from '../lib/doctor/check-result.mjs';
 import { checkExtends, EXTENDS_REPAIRABLE, expectedExtends, repairExtends, } from '../lib/doctor/extends-checks.mjs';
 import { checkGuardConfig, familyBindRequested, judgeGuardsOf, SEARCH_INDEX_CHECK, } from '../lib/doctor/guard-config-checks.mjs';
 import { bindClaudeFamily } from '../lib/doctor/judge/judge-family.mjs';
+import { INDEX_REFRESH_CHECK } from '../lib/install/install-search-code.mjs';
 import { printPriorArtAdvisoryHealth } from '../lib/doctor/prior-art-health.mjs';
 import { hookChecks } from '../lib/doctor/hook-checks.mjs';
 import { runOverlayDoctor } from '../lib/doctor/overlay-doctor.mjs';
@@ -177,7 +178,7 @@ function applyFix(cwd, results, sel, stack, standalone) {
     // selectionFlags already emits for a repo whose recorded selection has it). `r.fixable` carries
     // that precondition — the check clears it only when the selection can actually reproduce the
     // wiring, so --fix never re-inits chasing a warning it has no flag to clear.
-    const indexDrift = results.some((r) => r.name === SEARCH_INDEX_CHECK && r.fixable && r.status !== 'OK');
+    const indexDrift = results.some((r) => [SEARCH_INDEX_CHECK, INDEX_REFRESH_CHECK].includes(r.name) && r.fixable && r.status !== 'OK');
     if (needsInit || hookDrift || indexDrift) {
         const args = ['init', '--stack', stack, ...selectionFlags(sel)];
         if (standalone)

@@ -23,7 +23,7 @@ import { readAgentAssetManifest, resolveLegacyProviderTargets, } from './agent-a
 import { agentAssetDir } from './agent-assets/agent-assets.mjs';
 import { requireAgentProviders } from './agent-assets/agent-providers.mjs';
 import { HOOK_REGISTRATION_LEDGER_REL, hookRegistrationDestination, } from './hook-registration-ledger/codec.mjs';
-import { adopt, asDropped, ledgerOf, otherScopePass, ownedKey, publishPlan, reclaimPass, reportDropped, skipProvider, } from './hook-registration-ledger/install-support.mjs';
+import { adopt, asDropped, ledgerOf, otherScopePass, ownedKey, hookHome, publishPlan, reclaimPass, reportDropped, skipProvider, } from './hook-registration-ledger/install-support.mjs';
 import { installProjectedHookRegistrations, projectHookRegistrations, readHookRegistrationLedger, withAgentAssetLifecycleLock, } from './hook-registration-ledger/lifecycle.mjs';
 import { HOOK_REGISTRATIONS } from './hook-registration-ledger/registrations.mjs';
 import { bundledHookNames } from './hook-registration-ledger/selection.mjs';
@@ -229,7 +229,7 @@ export function installHookRegistrations(root, componentIds, { dryRun = false, t
             }
             const { legacy, retired, removed, ...pass } = reclaimPass(root, provider, scope, obsoleteIds, entries, legacyOwnedComponentIds);
             entries = pass.entries;
-            const installed = installProjectedHookRegistrations(removed.document, projectHookRegistrations(componentIds, [provider], scope), ledgerOf(entries), provider, scope);
+            const installed = installProjectedHookRegistrations(removed.document, projectHookRegistrations(componentIds, [provider], scope, hookHome(root)), ledgerOf(entries), provider, scope);
             const unresolved = removed.blocked.length ||
                 removed.drifted.length ||
                 installed.blocked.length ||

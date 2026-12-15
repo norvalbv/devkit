@@ -4,6 +4,17 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 /** Written beside the json report, in the run directory only this run may touch. */
 export const UNHANDLED_NAME = 'unhandled.json';
+/** Beside it: the epoch ms vitest began, after anything that held its start (a machine test queue). */
+export const STARTED_NAME = 'started';
+/** When vitest began in `dir`, or 0 when it never reached its reporters. */
+export function readStarted(dir) {
+    try {
+        return Number(readFileSync(join(dir, STARTED_NAME), 'utf8')) || 0;
+    }
+    catch {
+        return 0;
+    }
+}
 /** An error's identity: each vitest project reports the same error, and a PR run is diffed by it. */
 export const unhandledKey = (e) => `${e.file}\0${e.message}`;
 export default class UnhandledReporter {
@@ -12,11 +23,13 @@ export default class UnhandledReporter {
         try {
             const { outputFile } = vitest.config;
             const json = outputFile instanceof Object ? outputFile.json : undefined;
-            if (json)
-                this.out = join(dirname(json), UNHANDLED_NAME);
+            if (!json)
+                return;
+            this.out = join(dirname(json), UNHANDLED_NAME);
+            writeFileSync(join(dirname(json), STARTED_NAME), String(Date.now()));
         }
         catch {
-            this.out = null;
+            /* a missing start stamp only leaves a stopped run's timing unsplit */
         }
     }
     onTestRunEnd(_modules, errors) {

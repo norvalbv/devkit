@@ -21,6 +21,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { JSCPD_OWN_ROOT, JSCPD_PATH_TERMINAL, resolveJscpdBin, } from '../co-occurrence/jscpd-bin.mjs';
 import { resolveFromCwd, resolveGuardConfig } from '../config.mjs';
+import { seedSource } from '../co-occurrence/index-refresh.mjs';
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 // Stable, key-order-independent JSON so a semantically identical config hashes identically (an editor
 // that reorders keys must not flap the cache). Recurses arrays + objects; primitives via JSON.stringify.
@@ -87,8 +88,9 @@ export function gateConfigFingerprint(cwd) {
     ].join('\0');
     const allowlistAbs = resolveFromCwd(cfg, 'allowlistPath');
     const allowlist = allowlistAbs && existsSync(allowlistAbs) ? sha256(readFileSync(allowlistAbs)) : 'absent';
-    // (3) search-code index — stat proxy (unset → 'none', configured-but-absent → 'missing').
-    const index = statProxy(resolveFromCwd(cfg, 'indexPath'), 'missing');
+    // (3) search-code index — stat proxy (unset → 'none', configured-but-absent → 'missing'). A linked
+    // worktree that seeds its own copy stats the primary it copies, or check and record would differ.
+    const index = statProxy(seedSource(cfg) ?? resolveFromCwd(cfg, 'indexPath'), 'missing');
     // (4) jscpd availability + version. Resolve the SAME bin the clone gate uses. The bare-PATH terminal
     // (global install) is a stable token — statSync('jscpd') is cwd-relative and would throw. An absolute
     // path is stat-proxied so "newly present" and "upgraded in place" both flip the hash.

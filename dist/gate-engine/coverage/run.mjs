@@ -12,7 +12,7 @@ import { readClearMarker } from './clear-marker/store.mjs';
 import { humanAge, formatClearMarker } from './failures.mjs';
 import { artifactLine, BYPASS_REMEDY, canonicalPath, classifier, emitProvenance, listPaths, OPT_OUT_REMEDY, recordReviewNotice, repoTop, reviewNotMeasuredAbsent, reviewNotMeasuredEmpty, } from './gate-shared.mjs';
 import { resolveScope, runDiffCoverage } from './diff-gate.mjs';
-import { writeFallowCopy } from './fallow-copy.mjs';
+import { staleNotice, writeFallowCopy } from './fallow-copy.mjs';
 import { lineHits } from './lines.mjs';
 // Shared with the PRODUCER (`devkit coverage-run`) so the path this gate reads and the path that
 // runner writes can never drift apart.
@@ -251,7 +251,10 @@ function runFallowCopy(cwd) {
         const copy = writeFallowCopy(repoTop(cwd), cwd);
         if (copy === null)
             return 0;
-        console.log(copy.path);
+        if (copy.path)
+            console.log(copy.path);
+        if (copy.stale)
+            console.error(`devkit fallow gate: ${staleNotice(copy.stale)}`);
         if (copy.scopedArgs) {
             console.error(`devkit fallow gate: the coverage artifact came from a scoped run (\`devkit coverage-run ${copy.scopedArgs.join(' ')}\`) — CRAP is estimated for this audit.`);
         }

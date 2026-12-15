@@ -1,8 +1,22 @@
-import { details, sectionBegin, sectionEnd, sectionOf, withSection } from './block.mjs';
+import { z } from 'zod';
+import { claimIdSchema } from '../../machine/manifest.mjs';
+import { commentLine, counted, details, plain, readCommentJson, sectionBegin, sectionEnd, sectionOf, withSection, } from './block.mjs';
+import { textDiff } from './renders/text-diff.mjs';
 export const QA_BEGIN = sectionBegin('qa');
 export const QA_END = sectionEnd('qa');
 const ATTACHMENT = /https:\/\/github\.com\/user-attachments\/assets\/[A-Za-z0-9-]+/;
 const SHA_CELL = /· sha `([0-9a-f]{12})` ·/;
+/** The stills a flow step tagged with PR claims, so each claim's region can show its own. */
+const QA_DATA_OPEN = '<!-- devkit:evidence:qa:data ';
+const taggedSchema = z.array(z.strictObject({
+    sha: z.string().regex(/^[0-9a-f]{12}$/),
+    flow: z.string(),
+    step: z.number().int().positive(),
+    title: z.string(),
+    claims: z.array(claimIdSchema).min(1),
+    /** Why the still is not in the PR: it ran other code, its flow failed. */
+    left: z.string().optional(),
+}));
 const MB = 1024 * 1024;
 /** GitHub's free-plan video limit is 10 MB and its image limit 10 MB; the margin covers rounding. */
 export const VIDEO_CAP = 9 * MB;
@@ -10,6 +24,8 @@ const IMAGE_CAP = 10 * MB;
 /** Two flows of seven steps each: both videos and every still. */
 const MAX_FILES = 16;
 const MAX_SHOTS = 4;
+/** How a reason for leaving a flow out opens when its capture ran other code than the PR ships. */
+export const RAN_OTHER_CODE = 'it ran different code than this PR ships';
 export const shortSha = (entry) => entry.sha256.slice(0, 12);
 const megabytes = (bytes) => (bytes / MB).toFixed(1);
 /** The flows behind `entries` (in order) that `why` rules out, each with its first reason. */
@@ -59,25 +75,94 @@ export function planMedia(entries, why, uiReason) {
     const picks = fits
         .slice(0, MAX_FILES)
         .sort((a, b) => flows.indexOf(a.flow) - flows.indexOf(b.flow));
-    return { picks, notes };
+    const left = entries.flatMap((entry) => {
+        const reason = out.get(entry.flow);
+        return reason && entry.step?.claims.length ? [{ entry, reason }] : [];
+    });
+    return { picks, notes, left };
 }
-function provenanceLine(entry) {
+/** A flow's captures come from one run, so its provenance is said once, above them. */
+function flowLine(entry) {
     const head = `HEAD \`${entry.sourceHead.slice(0, 12)}\`${entry.dirty ? ' + uncommitted changes' : ''}`;
+    return `**${entry.flow}** · ran the code this PR ships · ${head} · flow passed`;
+}
+/** A still's file less the `<flow>.` prefix `devkit machine run` names it with. */
+const ownName = (entry) => entry.file.startsWith(`${entry.flow}.`) ? entry.file.slice(entry.flow.length + 1) : entry.file;
+/** A step's still file after its `<flow>.` prefix: `step<n>-<slug of its title>.png`. */
+const STEP_FILE = /^step(\d+)-([a-z0-9-]*)\.png$/;
+/** A still's step, from the manifest; a still recorded before steps were kept has only the slug its
+ * file name holds. */
+function stepOf(entry) {
+    if (entry.step)
+        return entry.step;
+    const slugged = STEP_FILE.exec(ownName(entry));
+    if (!slugged)
+        return undefined;
+    return { number: Number(slugged[1]), title: slugged[2].replaceAll('-', ' ').trim(), claims: [] };
+}
+/** A `shot('name')` still's name, from its `<flow>.<name>.png` file. */
+const shotName = (entry) => ownName(entry).replace(/\.png$/, '');
+/** Flow-written text inside bold: no tag, no emphasis or code span of its own, nothing a reader of
+ * this section takes for a sha cell, and no live @mention (a zero-width space follows each @). */
+export const inlineText = (text) => plain(text)
+    .replace(/[\\`*_[\]~]/g, '\\$&')
+    .replaceAll('@', '@\u200b');
+const claimTags = (claims) => claims.length ? ` · shows ${claims.map((id) => `\`${id}\``).join(', ')}` : '';
+/** What a capture is: the video, a numbered step with its title and claims, or a named still. */
+function captureLabel(entry) {
+    if (entry.kind === 'video')
+        return '**Video**';
+    const step = stepOf(entry);
+    if (!step)
+        return `**Still · ${inlineText(shotName(entry))}**`;
+    // An empty title would leave `**Step 1 · **`, which GitHub prints with its asterisks.
+    const title = inlineText(step.title);
+    return `**Step ${step.number}${title ? ` · ${title}` : ''}**${claimTags(step.claims)}`;
+}
+/** One capture's line; its sha cell is how a re-ship finds the URL on the next line. */
+function captureLine(entry) {
     const size = `${Math.max(1, Math.round(entry.bytes / 1024))} KB`;
-    return `**${entry.flow}** · ${entry.kind} · ${size} · sha \`${shortSha(entry)}\` · ran the code this PR ships · ${head} · flow passed`;
+    return `${captureLabel(entry)} · sha \`${shortSha(entry)}\` · ${size}`;
+}
+/** The alt text names the flow and the capture, and holds no bracket gh's ref rewrite would trip on. */
+function altText(entry) {
+    if (entry.kind === 'video')
+        return `${entry.flow} video`;
+    const step = stepOf(entry);
+    return step ? `${entry.flow} step ${step.number}` : `${entry.flow} ${shotName(entry)}`;
 }
 /** An uploaded video is a bare URL on its own line, the form gh writes and GitHub plays inline; an
  * image, or a file gh has yet to upload, is markdown image syntax gh can rewrite in place. */
-const mediaLine = (entry, ref) => entry.kind === 'video' && ATTACHMENT.test(ref) ? ref : `![${entry.flow} ${entry.kind}](${ref})`;
+const mediaLine = (entry, ref) => entry.kind === 'video' && ATTACHMENT.test(ref) ? ref : `![${altText(entry)}](${ref})`;
 /** The section; `refs` maps a short sha to its uploaded URL, or to the local path gh will upload. */
 export function renderQaSection(plan, refs) {
     const shown = plan.picks.filter((entry) => refs.has(shortSha(entry)));
-    const media = shown.flatMap((entry) => [
-        provenanceLine(entry),
+    // Picks arrive flow by flow, so a flow's line opens the run of its captures.
+    const media = shown.flatMap((entry, at) => [
+        ...(at === 0 || shown[at - 1].flow !== entry.flow ? [flowLine(entry), ''] : []),
+        captureLine(entry),
         '',
         mediaLine(entry, refs.get(shortSha(entry)) ?? ''),
         '',
     ]);
+    const still = (entry) => {
+        const step = stepOf(entry);
+        return step?.claims.length
+            ? [
+                {
+                    sha: shortSha(entry),
+                    flow: entry.flow,
+                    step: step.number,
+                    title: step.title,
+                    claims: step.claims,
+                },
+            ]
+            : [];
+    };
+    const tagged = [
+        ...shown.flatMap(still),
+        ...plan.left.flatMap(({ entry, reason }) => still(entry).map((kept) => ({ ...kept, left: reason }))),
+    ];
     return [
         QA_BEGIN,
         ...details(qaSummary(shown), [
@@ -86,21 +171,36 @@ export function renderQaSection(plan, refs) {
             ...(plan.notes.length ? [''] : []),
             "<sub>Recorded by `devkit machine run` on the agent's own machine: a captured run, not proof of causality.</sub>",
         ]),
+        ...(tagged.length ? [commentLine(QA_DATA_OPEN, tagged)] : []),
         QA_END,
     ].join('\n');
+}
+/** Every claim-tagged still the PR body's QA section holds, with its URL once GitHub has one. */
+export function taggedStills(body) {
+    const urls = uploadedMedia(body);
+    const tagged = readCommentJson(qaSectionOf(body), QA_DATA_OPEN, taggedSchema) ?? [];
+    return tagged.map((still) => ({ ...still, url: urls.get(still.sha) ?? null }));
 }
 /** The section's collapsed line: what it attached, or that it attached nothing (its notes say why). */
 function qaSummary(shown) {
     if (!shown.length)
         return '⚠️ <b>QA capture</b> · nothing attached';
     const flows = new Set(shown.map((entry) => entry.flow)).size;
-    const kinds = [...new Set(shown.map((entry) => entry.kind))].join(' + ');
-    return `🎬 <b>QA capture</b> · ${flows} flow${flows === 1 ? '' : 's'} passed · ${kinds}`;
+    const videos = shown.filter((entry) => entry.kind === 'video').length;
+    const kinds = [
+        ...(videos ? [counted(videos, 'video')] : []),
+        ...(shown.length > videos ? [counted(shown.length - videos, 'still')] : []),
+    ].join(' + ');
+    const claims = [...new Set(shown.flatMap((entry) => stepOf(entry)?.claims ?? []))].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+    const shows = claims.length ? ` · shows ${claims.join(', ')}` : '';
+    return `🎬 <b>QA capture</b> · ${counted(flows, 'flow')} passed · ${kinds}${shows}`;
 }
 export const qaSectionOf = (body) => sectionOf('qa', body);
 /** Every uploaded capture in `body`, by short sha: the line after a sha cell is its media line. */
-export function uploadedMedia(body) {
-    const lines = (qaSectionOf(body) ?? '').split('\n');
+export const uploadedMedia = (body) => mediaUrls(qaSectionOf(body));
+/** Every uploaded file a section lists, by short sha: the line after a sha cell is its media line. */
+export function mediaUrls(section) {
+    const lines = (section ?? '').split('\n');
     const found = new Map();
     lines.forEach((line, index) => {
         const sha = SHA_CELL.exec(line)?.[1];
@@ -112,3 +212,155 @@ export function uploadedMedia(body) {
     return found;
 }
 export const withQaSection = (body, section) => withSection('qa', body, section);
+// Renders: images the PR's own tests wrote into their run's artifacts directory, named for the
+// claim they show (`C1-tile.png`), from red (the base, "before") and green (the head, "after").
+export const RENDERS = 'renders';
+/** A render's file name: its claim, a name of its own, and an image extension GitHub displays. */
+export const RENDER_FILE = /^(C[1-9]\d{0,2})-[A-Za-z0-9._-]{1,80}\.(png|jpe?g|webp|gif)$/;
+const RENDERS_DATA_OPEN = `<!-- devkit:evidence:${RENDERS}:data `;
+/** One run's file; `left` says why it is not in the PR (too large, past the file limit, a failed
+ * upload), so a claim never reads a file that was written as one that was not. */
+const sideSchema = z.strictObject({
+    sha: z.string().regex(/^[0-9a-f]{12}$/),
+    bytes: z.number(),
+    left: z.string().optional(),
+});
+const renderSchema = z.strictObject({
+    name: z.string().regex(RENDER_FILE),
+    claim: claimIdSchema,
+    before: sideSchema.nullable(),
+    after: sideSchema.nullable(),
+    /** The PR head whose red/green run wrote it, so a later push can say it is from before. */
+    head: z.string().optional(),
+});
+const kb = (bytes) => `${Math.max(1, Math.round(bytes / 1024))} KB`;
+/** The section; `refs` maps a short sha to its uploaded URL, or to the local path gh will upload. */
+export function renderRendersSection(pairs, refs, notes, texts = [], head) {
+    // Each render and text records the head whose run wrote it.
+    const stamp = (items) => head ? items.map((item) => ({ ...item, head })) : items;
+    const sides = pairs.flatMap((pair) => ['before', 'after'].flatMap((side) => {
+        const file = pair[side];
+        const ref = file ? refs.get(file.sha) : undefined;
+        // A side left out (not an image, too large) is never shown, even from a URL an older run left.
+        if (!file || file.left || !ref)
+            return [];
+        const when = side === 'before' ? 'before, on the base' : 'after, on the head';
+        return [
+            `**${pair.name}** · ${when} · sha \`${file.sha}\` · ${kb(file.bytes)}`,
+            '',
+            `![${pair.name} ${side}](${ref})`,
+            '',
+        ];
+    }));
+    const listed = texts.map((text) => `- \`${text.name}\` · ${textState(text)}`);
+    const summary = `🖼️ <b>Renders</b> · ${counted(pairs.length + texts.length, 'claim render')} from the PR's own tests`;
+    return [
+        sectionBegin(RENDERS),
+        ...details(summary, [
+            ...sides,
+            ...listed,
+            ...(listed.length ? [''] : []),
+            ...notes.map((note) => `- ${note}`),
+            ...(notes.length ? [''] : []),
+            "<sub>Written by the PR's own tests during ship's red (base) and green (head) runs: captured runs, not proof of causality.</sub>",
+        ]),
+        commentLine(RENDERS_DATA_OPEN, stamp(pairs)),
+        ...(texts.length ? [commentLine(TEXTS_DATA_OPEN, stamp(texts))] : []),
+        sectionEnd(RENDERS),
+    ].join('\n');
+}
+const storedRenders = z.array(renderSchema);
+/** The renders the PR body records, each side with its URL once GitHub has one. */
+export function shownRenders(body) {
+    const section = sectionOf(RENDERS, body);
+    const urls = mediaUrls(section);
+    return (readCommentJson(section, RENDERS_DATA_OPEN, storedRenders) ?? []).map((pair) => ({
+        ...pair,
+        beforeUrl: pair.before ? (urls.get(pair.before.sha) ?? null) : null,
+        afterUrl: pair.after ? (urls.get(pair.after.sha) ?? null) : null,
+    }));
+}
+export const withRendersSection = (body, section) => withSection(RENDERS, body, section);
+/** A file a test meant as a claim render that neither name pattern takes: named in the PR, unread. */
+export const NEAR_RENDER = /^C[1-9]\d{0,2}-.*\.(png|jpe?g|webp|gif|txt|ya?ml)$/i;
+// Text renders: a test may write text instead (an element's markup, its accessibility roles), named
+// for its claim (`C2-close.txt`); its base and head versions are shown as a diff, with no upload.
+export const TEXT_FILE = /^(C[1-9]\d{0,2})-[A-Za-z0-9._-]{1,80}\.(txt|ya?ml)$/;
+/** The largest text diffed. */
+export const TEXT_CAP = 256 * 1024;
+const MAX_TEXTS = 8;
+/** What every text render together may add to the PR body, escapes included. */
+const MAX_TEXT_CHARS = 12_000;
+const TEXTS_DATA_OPEN = `<!-- devkit:evidence:${RENDERS}:texts `;
+const textSchema = z.strictObject({
+    /** The PR head whose red/green run wrote it. */
+    head: z.string().optional(),
+    name: z.string().regex(TEXT_FILE),
+    claim: claimIdSchema,
+    before: z.boolean(),
+    after: z.boolean(),
+    /** Byte for byte, a byte-order mark included. */
+    same: z.boolean(),
+    /** Lines only on one side, counted before the diff is cut, or why none are (see TextChanges). */
+    changes: z.union([z.number().int().nonnegative(), z.enum(['too-many', 'line-ends'])]),
+    /** Unified lines: ' ' kept, '-' only on the base, '+' only on the head, ' …' for skipped lines. */
+    diff: z.array(z.string()),
+});
+/** The base and head text of one claim render as a bounded unified diff (null: that run wrote none). */
+export function textRender(name, claim, before, after) {
+    const same = before !== null && after !== null && before === after;
+    return {
+        name,
+        claim,
+        before: before !== null,
+        after: after !== null,
+        same,
+        ...textDiff(before, after),
+    };
+}
+/** What a text render's two versions amount to, the one wording every place that shows it uses. */
+export function textState(text) {
+    if (text.same)
+        return 'the same on the base and the head';
+    if (!text.before)
+        return 'only the head run wrote it';
+    if (!text.after)
+        return 'only the base run wrote it';
+    if (text.changes === 'too-many')
+        return 'too different to show line by line';
+    if (text.changes === 'line-ends')
+        return 'different only in line endings, a final newline or a byte-order mark';
+    return `${text.changes} line${text.changes === 1 ? '' : 's'} removed or added`;
+}
+/** Keeps a byte-order mark, so two texts that differ only by one are never called the same. */
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+/** The text render of one claim file's base and head bytes, or why it is left out: past the texts'
+ * limits, too large, or not UTF-8 (two different non-UTF-8 files would decode alike). */
+export function planText(name, claim, sides) {
+    const out = (why) => ({ render: null, size: 0, why });
+    // Both limits are checked from sizes alone, so a file past either is never read.
+    if (sides.shown >= MAX_TEXTS)
+        return out(`over ${MAX_TEXTS} texts`);
+    const [red, green] = [sides.size('red'), sides.size('green')];
+    if (Math.max(red ?? 0, green ?? 0) > TEXT_CAP)
+        return out(`over ${TEXT_CAP / 1024} KB`);
+    let text;
+    try {
+        text = [
+            red === null ? null : UTF8.decode(sides.read('red')),
+            green === null ? null : UTF8.decode(sides.read('green')),
+        ];
+    }
+    catch {
+        return out('not UTF-8 text');
+    }
+    const render = textRender(name, claim, ...text);
+    // Sized as written: stamped with the head that wrote it, a sha-256 head at its longest.
+    const size = commentLine(TEXTS_DATA_OPEN, [{ ...render, head: '0'.repeat(64) }]).length;
+    return sides.used + size > MAX_TEXT_CHARS
+        ? out(`over the ${MAX_TEXT_CHARS} characters texts may add to the PR body`)
+        : { render, size, why: null };
+}
+const storedTexts = z.array(textSchema);
+/** The text renders the PR body records. */
+export const shownTexts = (body) => readCommentJson(sectionOf(RENDERS, body), TEXTS_DATA_OPEN, storedTexts) ?? [];

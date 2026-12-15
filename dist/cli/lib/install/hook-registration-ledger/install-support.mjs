@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { writeFileAtomic } from '../../atomic-write.mjs';
 import { readJson } from '../../fs-helpers.mjs';
@@ -8,8 +8,11 @@ import { LEGACY_AGENT_PROVIDERS, SUPPORTED_AGENT_PROVIDERS, } from '../agent-ass
 import { dataRecord } from './plain-data.mjs';
 import { encodeHookRegistrationLedger, HOOK_REGISTRATION_LEDGER_REL, hookRegistrationDestination, } from './codec.mjs';
 import { reconcileLegacyHookCommands } from './legacy-commands.mjs';
+import { recoverProjectionHome } from './projection.mjs';
 import { checkProjectedHookRegistrations, projectHookRegistrations, removeLedgerAuthorizedHookRegistrations, transferHookRegistrationScope, writeHookRegistrationLedger, } from './lifecycle.mjs';
 import { HOOK_REGISTRATIONS } from './registrations.mjs';
+/** The overlay anchor: the realpath of the root a run writes, so a symlinked cwd anchors the same. */
+export const hookHome = (root) => realpathSync.native(root);
 export const ledgerOf = (entries = []) => ({
     schemaVersion: 1,
     kind: 'agent_hook_registration_ownership',
@@ -161,12 +164,14 @@ export function otherScopeFile(root, provider, scope) {
 /** Reconcile one destination, then take out devkit's ledgered registrations for `ids`. No writes. */
 export function reclaimPass(root, provider, scope, ids, entries, legacyOwnedComponentIds) {
     const rel = hookRegistrationDestination(provider, scope);
-    const legacy = reconcileLegacyHookCommands(entries, provider, rel);
+    const home = hookHome(root);
     const document = providerDocument(root, provider, rel);
+    // Adopt first: a pre-ledger handler is unanchored, so reconcile must see its row to re-anchor it.
+    const adopted = adoptExactLegacy(entries, document, legacyOwnedComponentIds, provider, scope, home);
+    const legacy = reconcileLegacyHookCommands(adopted, provider, rel, scope, home);
     const retired = stripReclaimedCommands(document, provider, legacy.stripped);
-    let next = adoptExactLegacy(legacy.entries, retired.document, legacyOwnedComponentIds, provider, scope);
-    next = transferHookRegistrationScope(next, provider, scope);
-    const removed = removeLedgerAuthorizedHookRegistrations(retired.document, projectHookRegistrations(ids, [provider], scope), ledgerOf(next), provider, scope);
+    let next = transferHookRegistrationScope(legacy.entries, provider, scope, home);
+    const removed = removeLedgerAuthorizedHookRegistrations(retired.document, projectHookRegistrations(ids, [provider], scope, home), ledgerOf(next), provider, scope);
     next = release(next, [...removed.removed, ...removed.alreadyAbsent]);
     return { rel, legacy, retired, removed, entries: next };
 }
@@ -209,12 +214,25 @@ export function release(entries, removed) {
     const keys = new Set(removed.map(ownedKey));
     return entries.filter((entry) => !keys.has(ownedKey(entry)));
 }
-export function adoptExactLegacy(entries, document, componentIds, provider, scope) {
+/** Homes the document's handlers are anchored at, each proved by re-rendering a registration. */
+function anchoredHomes(documentText, componentIds, provider) {
+    const registrations = componentIds.flatMap((id) => Object.hasOwn(HOOK_REGISTRATIONS, id) ? HOOK_REGISTRATIONS[id] : []);
+    return [...documentText.matchAll(/"command":("(?:[^"\\]|\\.)*")/g)].flatMap(([, literal]) => registrations.flatMap((registration) => recoverProjectionHome(provider, registration, String(JSON.parse(literal))) ?? []));
+}
+export function adoptExactLegacy(entries, document, componentIds, provider, scope, home) {
     if (!componentIds || !LEGACY_AGENT_PROVIDERS.includes(provider))
         return entries;
-    const projection = projectHookRegistrations(componentIds, [provider], scope);
-    const exact = checkProjectedHookRegistrations(document, projection, ledgerOf([...projection.entries]), provider, scope);
-    return adopt(entries, exact.present);
+    // A pre-ledger install is unanchored; a lost ledger leaves an anchor, moved or not. Reconcile re-anchors.
+    const homes = [
+        home,
+        null,
+        ...anchoredHomes(JSON.stringify(document ?? {}), componentIds, provider),
+    ];
+    return [...new Set(homes)].reduce((adopted, anchor) => {
+        const projection = projectHookRegistrations(componentIds, [provider], scope, anchor);
+        const exact = checkProjectedHookRegistrations(document, projection, ledgerOf([...projection.entries]), provider, scope);
+        return adopt(adopted, exact.present);
+    }, entries);
 }
 export function skipProvider(root, provider, rel, overlay) {
     if (overlay && isTracked(root, rel)) {
@@ -251,7 +269,9 @@ function publishLedger(root, next, previous) {
 export function publishPlan(root, plan, entries, previous, dryRun) {
     const next = ledgerOf(entries);
     if (!dryRun) {
-        const intermediate = plan.changed ? ledgerOf(adopt([...next.entries], previous.entries)) : next;
+        // Previous rows win: after a crash before the document write, the ledger still names the
+        // spelling the document holds, so a re-anchored home stays recoverable.
+        const intermediate = plan.changed ? ledgerOf(adopt([...previous.entries], next.entries)) : next;
         publishLedger(root, intermediate, previous);
         if (plan.changed)
             writeProvider(root, plan);

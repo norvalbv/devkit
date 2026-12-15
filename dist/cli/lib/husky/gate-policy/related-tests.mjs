@@ -5,19 +5,19 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { runVitestDetailed } from '../../../../gate-engine/coverage/vitest-cli.mjs';
 import { displayPath, readDiagnosis, RESULTS_NAME, UNHANDLED_REPORTER, } from '../../../../gate-engine/coverage/failures.mjs';
+import { readStarted } from '../../../../gate-engine/coverage/unhandled-reporter.mjs';
 import { gateTimeoutMs } from '../../../../gate-engine/deterministic/command-gates.mjs';
 import { GATE_LABEL_ENV, GATE_REASON_ENV, writeGateReason, } from '../../../../gate-engine/deterministic/reason.mjs';
 import { emitGateEvent } from '../../../../gate-engine/judge/gate-events.mjs';
-import { commitIndexEnv } from '../../../../gate-engine/ratchets/commit-index.mjs';
 import { label, renderComparison } from '../../baseline-status/compare.mjs';
 import { assertVitestReport, escapesRoot, SUMMARY_NAME, summarise, } from '../../baseline-status/produce.mjs';
 import { resolveRef } from '../../baseline-status/query.mjs';
-import { forcedTests, previousSelection, recordSelection, relatedDrivers, relatedPaths, selectionLines, triggerLine, } from './related-tests-selection.mjs';
+import { forcedTests, noteUnmapped, previousSelection, recordSelection, relatedDrivers, relatedPaths, selectionLines, triggerLine, } from './related-tests-selection.mjs';
 // Runs with every selection: it fails when a module is left unreachable to `vitest related` itself.
 const REACH_TEST = 'cli/__tests__/test-graph-reach.test.mts';
 import { errorMessage } from '../../ship/review/shared/common.mjs';
@@ -25,77 +25,6 @@ import { errorMessage } from '../../ship/review/shared/common.mjs';
 const NAMED_TESTS = 5;
 // Source modules whose reachability the reach test guards.
 const SOURCE_RE = /\.[cm]?[jt]sx?$/;
-// Extensions vite can hold in its module graph; any other staged path never selects a test.
-const MODULE_RE = /\.[cm]?[jt]sx?$|\.json$/;
-/** Staged paths `vitest related` cannot map to a test, such as shell scripts and templates. */
-export function unmappedPaths(paths) {
-    return paths.filter((p) => !MODULE_RE.test(p));
-}
-// `reship.test.mts` first, then `reship-*.test.mts`, then any other test naming reship.sh.
-function nameRank(test, stem) {
-    if (test === `${stem}.test.mts`)
-        return 0;
-    return test.startsWith(stem) ? 1 : 2;
-}
-/** The commit-index test files naming each needle: one ls-files and one grep however many there are. */
-function gitGrepTests(root, needles) {
-    const env = commitIndexEnv(root);
-    const ls = spawnSync('git', ['ls-files', '--cached', '-z'], { cwd: root, env, encoding: 'utf8' });
-    const counts = new Map();
-    for (const f of ls.stdout.split('\0')) {
-        if (f && !f.startsWith('dist/'))
-            counts.set(basename(f), (counts.get(basename(f)) ?? 0) + 1);
-    }
-    // A basename several sources share (README.md, check.sh) names none of them; dist/ only mirrors.
-    const named = needles.filter((n) => (counts.get(n) ?? 0) < 2);
-    const hits = new Map();
-    if (!named.length)
-        return hits;
-    // -o prints `file\0match` per hit; -w keeps a test naming reship.sh from naming ship.sh.
-    const args = ['grep', '--cached', '-zowF', ...named.flatMap((n) => ['-e', n])];
-    const r = spawnSync('git', [...args, '--', ':(glob)**/*.test.mts'], {
-        cwd: root,
-        env,
-        encoding: 'utf8',
-    });
-    if (r.status === 1)
-        return hits;
-    if (r.status !== 0)
-        throw new Error(r.stderr || 'git grep failed');
-    for (const [file, match] of r.stdout.split('\n').map((l) => l.split('\0'))) {
-        if (match)
-            hits.set(match, (hits.get(match) ?? new Set()).add(file));
-    }
-    return hits;
-}
-/** Names each unmapped staged path and the tests that mention it, since vitest related ran none. */
-export function noteUnmapped(root, paths, grep = gitGrepTests) {
-    try {
-        const unmapped = unmappedPaths(paths);
-        if (!unmapped.length)
-            return;
-        const hits = grep(root, [...new Set(unmapped.map((p) => basename(p)))]);
-        const forced = new Set(forcedTests(paths));
-        const lines = unmapped.flatMap((p) => {
-            const stem = basename(p, extname(p));
-            const tests = [...(hits.get(basename(p)) ?? [])]
-                .filter((t) => !forced.has(t))
-                .map((t) => basename(t))
-                .sort((a, b) => nameRank(a, stem) - nameRank(b, stem));
-            if (!tests.length)
-                return [];
-            const more = tests.length > 3 ? ` (+${tests.length - 3})` : '';
-            return [`  ${p} ← ${tests.slice(0, 3).join(', ')}${more}`];
-        });
-        if (!lines.length)
-            return;
-        console.log(`related-tests: ${lines.length} staged path(s) have no import-graph tests — not run here, CI will:`);
-        console.log(lines.join('\n'));
-    }
-    catch {
-        // Disclosure only: a failed lookup never changes the gate's verdict.
-    }
-}
 /** The test files `vitest related` would select, resolved in-process so no queued vitest CLI starts. */
 export async function listRelated(root, paths) {
     const { createVitest } = await import('vitest/node');
@@ -111,6 +40,8 @@ export async function listRelated(root, paths) {
 }
 /** Why a failed run blocked: the failing tests by file and title, or why vitest never reported. */
 export function relatedTestsReason(result, diagnosis, root) {
+    if (result.status === null && result.timing && !result.error)
+        return [result.timing];
     if (result.error || result.status === null) {
         const why = result.error?.message ?? 'it was killed before exiting';
         return [`related-tests could not run vitest: ${why}`];
@@ -136,6 +67,16 @@ export function relatedTestsReason(result, diagnosis, root) {
         ...named.slice(0, NAMED_TESTS),
         ...(hidden > 0 ? [`(${hidden} more in the full log above)`] : []),
     ];
+}
+/** Where a stopped run's time went: selecting, before vitest began (queued or starting), running. */
+export function timingLine(report, spawnedAt, files, now = Date.now()) {
+    const s = (ms) => `${Math.max(0, Math.round(ms / 1000))}s`;
+    const head = `${s(spawnedAt - now + process.uptime() * 1000)} selecting · `;
+    // A missing stamp is no proof vitest never began: the reporter may not have run or written.
+    const began = report ? readStarted(dirname(report)) : 0;
+    return began
+        ? `${head}${s(began - spawnedAt)} before vitest began · ${s(now - began)} running ${files} test file(s)`
+        : `${head}${s(now - spawnedAt)} since launching vitest, no start recorded`;
 }
 /** A private directory for vitest's json report; '' when none can be made, and the run goes unnarrated. */
 function reportDir() {
@@ -326,7 +267,7 @@ export async function runRelatedTests(root, opts) {
         console.log(trigger);
     // The entrypoint rejects an empty staged set, so here every staged path is a trigger it named.
     if (!paths.length && !forced.length)
-        return { code: 0, interrupted: false };
+        return { code: 0, interrupted: false, ran: [] };
     let files = [];
     try {
         if (paths.length)
@@ -334,15 +275,16 @@ export async function runRelatedTests(root, opts) {
     }
     catch (err) {
         console.error(`✗ related-tests could not list related tests: ${errorMessage(err)}`);
-        return { code: 1, interrupted: false };
+        return { code: 1, interrupted: false, ran: [] };
     }
     // The reach test only answers for source modules, so a config-only commit skips the queue.
     if (!files.length && !forced.length && !paths.some((p) => SOURCE_RE.test(p))) {
         console.log(`related-tests: no test relates to the ${paths.length} staged path(s)`);
-        return { code: 0, interrupted: false };
+        return { code: 0, interrupted: false, ran: [] };
     }
     // listRelated returns absolute paths, so absolutise the rest for the set to dedupe.
     const tests = [...new Set([...files, ...[...forced, REACH_TEST].map((t) => join(root, t))])];
+    const ran = tests.map((t) => relative(root, t));
     console.log(`related-tests: ${tests.length} test file(s) for ${paths.length} staged path(s)${forced.length ? `, ${forced.length} forced` : ''}`);
     // Disclosure only: a failed graph walk or sink read prints nothing and changes no verdict.
     const drivers = await (opts.drivers ?? relatedDrivers)(root, paths, tests.length).catch(() => []);
@@ -361,17 +303,19 @@ export async function runRelatedTests(root, opts) {
     delete env[GATE_REASON_ENV];
     delete env[GATE_LABEL_ENV];
     try {
+        const spawnedAt = Date.now();
         const run = await (opts.exec ?? runGrouped)(vitest, args, root, env);
         // A signalled gate blocks, even when vitest still exits 0 after the forwarded signal.
         const code = run.interrupted && run.code === 0 ? 1 : run.code;
         if (report && !run.interrupted)
             recordSelection(report, root, tests.length);
-        // A null status reads as "killed before exiting" in the reason.
+        // A stopped run has no status; its reason says where its time went instead.
         if (code !== 0) {
             const status = run.interrupted ? null : code;
-            await narrate({ status }, report, root, env, opts.attribute ?? attributeToCi);
+            const timing = timingLine(report, spawnedAt, tests.length);
+            await narrate({ status, timing }, report, root, env, opts.attribute ?? attributeToCi);
         }
-        return { ...run, code };
+        return { ...run, code, ran };
     }
     finally {
         try {
@@ -392,9 +336,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     }
     else {
         const run = await runRelatedTests(process.cwd(), { staged });
-        // The raw set, not relatedPaths: a staged vitest.setup.mjs must still mark its forced test as run.
+        // The raw set, not relatedPaths: a staged vitest.setup.mjs still lists the tests naming it.
         if (!run.interrupted)
-            noteUnmapped(process.cwd(), staged);
+            noteUnmapped(process.cwd(), staged, run.ran);
         process.exitCode = run.code;
     }
 }
