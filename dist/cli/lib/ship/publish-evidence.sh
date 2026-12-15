@@ -36,6 +36,9 @@ publish_evidence_block() {
   supervisor="$SCRIPT_DIR/review/process/gate-supervisor.mts"
   [ -f "$supervisor" ] || supervisor="$SCRIPT_DIR/review/process/gate-supervisor.mjs"
   publish_regression_evidence "$wt" "$pr" "$repo" "$head" "$run" "$supervisor"
+  # Claim renders the red/green runs wrote, uploaded on the media budget, never the tests' own.
+  node "$supervisor" "$MEDIA_BUDGET_SECONDS" -- node "$run" publish-renders --cwd "$wt" \
+    --repo "$repo" --pr "$pr" --head "$head" </dev/null || true
   # The QA capture is the source checkout's own `devkit machine` recording, opt-in by existing at all.
   [ -z "$source" ] || node "$supervisor" "$MEDIA_BUDGET_SECONDS" -- node "$run" publish-media \
     --source "$source" --repo "$repo" --pr "$pr" --head "$head" </dev/null || true

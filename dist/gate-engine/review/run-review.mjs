@@ -175,7 +175,7 @@ export async function runReviewGate(cwd = process.cwd(), { exec = execJudgeAsync
         if (skip.size > 0) {
             // never a silent cap: name what the knob dropped
             for (const d of selected.filter((s) => skip.has(s.reviewer.name))) {
-                console.error(`guard-review: ${d.reviewer.name} skipped (GUARD_REVIEW_SKIP)`);
+                console.error(`guard-review: ${d.reviewer.name} SKIPPED (GUARD_REVIEW_SKIP)`);
                 knobDropped.add(d.reviewer.name);
                 emitReviewSkipped(d.reviewer.name, 'GUARD_REVIEW_SKIP');
             }
@@ -341,7 +341,7 @@ export async function runReviewGate(cwd = process.cwd(), { exec = execJudgeAsync
             const res = settleReviewOutcome(sctx, t, outcome, Date.now() - t0);
             const reason = retryableReason(res);
             if (reason)
-                parked.push({ task: t, reason, index });
+                parked.push({ task: t, reason, index, failedUnderPass: res.failedUnderPass });
             return res;
         });
     });

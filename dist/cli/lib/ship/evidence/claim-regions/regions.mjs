@@ -3,7 +3,7 @@
 import { codeSpan } from '../../../baseline-status/regression/markdown.mjs';
 import { blockSpan, claimRegionBegin, claimRegionEnd, clip, readEvidenceBlock, SUMMARY_BEGIN, SUMMARY_END, withoutClaimRegions, } from '../block.mjs';
 import { hasLine, namesTest, parseClaims, storedTests, } from '../claims.mjs';
-import { inlineText, shownRenders, shownTexts, taggedStills, textState, } from '../media.mjs';
+import { inlineText, RAN_OTHER_CODE, shownRenders, shownTexts, taggedStills, textState, } from '../media.mjs';
 function claimData(body, head) {
     const span = blockSpan(body);
     return {
@@ -174,6 +174,18 @@ function textVerdicts(claim, data) {
 function shownVerdict(claim, data) {
     const tagged = data.stills.filter((still) => still.claims.includes(claim.id));
     const stills = tagged.flatMap((still) => (still.url ? [{ ...still, url: still.url }] : []));
+    const left = tagged.find((still) => still.left);
+    const uploading = tagged.some((still) => !still.url && !still.left);
+    // A still left out for running other code is stale, unless another flow's is on its way.
+    if (!stills.length && !uploading && left?.left) {
+        const stale = left.left.startsWith(RAN_OTHER_CODE);
+        return {
+            glyph: '⚠️',
+            label: stale ? 'Stale' : 'Not shown',
+            summary: `${left.flow} step ${left.step} ${stale ? 'ran code this PR has since changed: re-run the flow' : `is not in the PR: ${clip(left.left, 160)}`}`,
+            brief: stale ? 'QA still stale' : 'QA still left out',
+        };
+    }
     if (!stills.length && tagged.length)
         return {
             glyph: '⏳',

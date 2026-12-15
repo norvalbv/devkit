@@ -43,15 +43,16 @@ import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { coverageBypassed, deterministicStrict } from '../config.mjs';
-import { emitGateBypass, finishGateTiming } from '../judge/gate-events.mjs';
+import { emitGateBypass, emitGateEvent, finishGateTiming } from '../judge/gate-events.mjs';
 import { markGateRun } from '../judge/run-context.mjs';
 import { reportOlderOverlayRunner } from '../overlay-mode.mjs';
-import { describeCachedPrefix, prefixEntry, recordPrefix } from '../prefix-cache/prefix-cache.mjs';
-import { crashGuarded, readGateReason, withReasonFiles } from './reason.mjs';
-import { bypassedSuffixes, commandGate, emitGateStep, extraGatesFor, gateTimeoutMs, GUARD_PREFIX_RE, reportCachedBypasses, runArgv, structureBypassed, TIMED_OUT, timeoutReason, } from './command-gates.mjs';
+import { cachedDegradedNotes, describeCachedPrefix, prefixEntry, recordPrefix, } from '../prefix-cache/prefix-cache.mjs';
+import { crashGuarded, readGateReason, REASON_LINES, withReasonFiles, } from './reason.mjs';
+import { bypassedSuffixes, commandGate, emitGateStep, extraGatesFor, gateVerdictLine, gateTimeoutMs, GUARD_PREFIX_RE, reportCachedBypasses, runArgv, structureBypassed, TIMED_OUT, timeoutReason, } from './command-gates.mjs';
 import { parseOpts } from './parse-opts.mjs';
 import { recheckLines, registryRecheck } from './recheck.mjs';
 import { COULD_NOT_RUN, DETERMINISTIC, gateModulePath } from './registry.mjs';
+import { z } from 'zod';
 import { reportFailures, reportOptedOut } from './report.mjs';
 import { canonicalIds, resolveSelection, reviewIds } from './selection.mjs';
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -112,6 +113,8 @@ export function prefixCacheScope(scope, effectiveIds) {
     const shipBase = process.env.DEVKIT_SHIP_BASE_SHA;
     return shipBase ? `${prScope ?? 'devkit-guards'}:ship-base:${shipBase}` : prScope;
 }
+// runArgv returns a number for an exit, a string for a gate that never reached one (killed, no spawn).
+const EXIT_CODE = z.number();
 // A cache hit names the gates it did not re-run and every bypass; otherwise a structure bypass is loud.
 function narrateRun(plan) {
     const { skip, bypassStructure, effectiveIds } = plan;
@@ -124,6 +127,10 @@ function narrateRun(plan) {
             flags.unshift('GUARD_COVERAGE_OK');
         const labels = plan.structure ? [...extras, 'structure-lint'] : extras;
         console.log(describeCachedPrefix(plan.cachedPrefix?.at, effectiveIds, labels, flags));
+        for (const { judge, detail } of cachedDegradedNotes(plan.cachedPrefix)) {
+            console.log(`  ↳ still withheld: ${detail}`);
+            emitGateEvent({ type: 'gate_degraded', judge, cause: 'cached_prefix', detail });
+        }
     }
     else if (bypassStructure) {
         console.log('⚠️  Structure lint BYPASSED for this run (GUARD_STRUCTURE_OK=1).');
@@ -167,7 +174,14 @@ function recordFailure(out, gate, suffix = '', verdict = suffix === '', reason =
     out.rechecks.push(...recheckLines(`${gate.label}${suffix}`, gate));
 }
 function runGates(cwd, gates, exec, reviewMode) {
-    const out = { fails: [], failed: [], rechecks: [], skipped: [], notRun: [] };
+    const out = {
+        fails: [],
+        failed: [],
+        rechecks: [],
+        skipped: [],
+        notRun: [],
+        degraded: [],
+    };
     const timeoutMs = gateTimeoutMs(cwd);
     withReasonFiles((fileFor) => {
         gates.forEach((gate, i) => {
@@ -186,48 +200,79 @@ function runGates(cwd, gates, exec, reviewMode) {
             const startedAt = Date.now();
             console.log(`▶ deterministic: ${gate.label}`);
             const rc = runArgv(cwd, gate.argv, exec, reasonFile, timeoutMs, gate.label);
-            const [nFailed, nSkipped] = [out.failed.length, out.skipped.length];
-            // Its own outcome, not an exit code: no rcLabel, opt-out or strict rule applies to it.
-            if (rc === TIMED_OUT) {
-                recordFailure(out, gate, `(timed-out:${timeoutMs / 1000}s)`, false, timeoutReason(timeoutMs));
-                emitGateStep(gate.label, rc, startedAt, out.failed[nFailed], false);
+            const [nFailed, nSkipped, nDegraded] = [
+                out.failed.length,
+                out.skipped.length,
+                out.degraded.length,
+            ];
+            const code = exitCodeOrBlock(out, gate, rc, timeoutMs, startedAt, reasonFile);
+            if (code === null)
                 return;
-            }
-            // Not an exit code, so no rcLabel, opt-out or strict rule applies: it blocks as could-not-run.
-            if (typeof rc === 'string') {
-                const next = rc.startsWith('killed:')
-                    ? 'Re-run it.'
-                    : `${gate.argv[0]} did not start: check that it exists, is executable and is on PATH.`;
-                recordFailure(out, gate, `(${rc})`, false, [
-                    `${rc}: the gate never reached a verdict, so this is not a code finding. ${next}`,
-                ]);
-                emitGateStep(gate.label, rc, startedAt, out.failed[nFailed], false);
-                return;
-            }
             const failRc = (suffix = '') => recordFailure(out, gate, suffix, undefined, readGateReason(reasonFile));
             // failOpen2 belongs to the GATE (exit 2 = opt-out), strict to the RUN: so an `--extra`'s
             // fatal exit 2 (never an opt-out) stays `(unexpected:2)` under strict, not a skip.
             // `finally`, so an early return added to this classification still records the gate's step.
             try {
-                if (rc === 1)
+                if (code === 1)
                     failRc();
-                else if (gate.rcLabels && Object.hasOwn(gate.rcLabels, rc))
-                    failRc(gate.rcLabels[rc]);
-                else if (rc === 2 && gate.failOpen2) {
+                else if (gate.rcLabels && Object.hasOwn(gate.rcLabels, code))
+                    failRc(gate.rcLabels[code]);
+                else if (code === 2 && gate.failOpen2) {
                     if (deterministicStrict())
                         failRc(COULD_NOT_RUN);
                     else
                         out.skipped.push(gate.label);
                 }
-                else if (rc !== 0)
-                    failRc(`(unexpected:${rc})`);
+                else if (code !== 0)
+                    failRc(`(unexpected:${code})`);
+                else if (gate.id)
+                    noteDegraded(out, gate.id, reasonFile);
             }
             finally {
-                emitGateStep(gate.label, rc, startedAt, out.failed[nFailed], out.skipped.length > nSkipped);
+                const [failure, optedOut] = [out.failed[nFailed], out.skipped.length > nSkipped];
+                emitGateStep(gate.label, code, startedAt, failure, optedOut);
+                console.log(gateVerdictLine(gate.label, failure, optedOut, out.degraded.length > nDegraded));
             }
         });
     });
     return out;
+}
+/** A stopped gate's own lines first, cut so the runner's lines stay inside the shown excerpt. */
+const stoppedReason = (own, tail) => [
+    ...own.slice(0, REASON_LINES - tail.length),
+    ...tail,
+];
+/** The gate's exit code, or null after recording a gate that never reached one (timed out, killed,
+ * did not spawn): no rcLabel, opt-out or strict rule applies, so it blocks as could-not-run.
+ * Lines the gate wrote before it stopped lead the reason, so the digest's cut keeps them. */
+function exitCodeOrBlock(out, gate, rc, timeoutMs, startedAt, reasonFile) {
+    const exit = EXIT_CODE.safeParse(rc);
+    if (exit.success)
+        return exit.data;
+    const failure = String(rc);
+    const nFailed = out.failed.length;
+    const own = readGateReason(reasonFile);
+    if (rc === TIMED_OUT) {
+        const reason = stoppedReason(own, timeoutReason(timeoutMs));
+        recordFailure(out, gate, `(timed-out:${timeoutMs / 1000}s)`, false, reason);
+    }
+    else {
+        const next = failure.startsWith('killed:')
+            ? 'Re-run it.'
+            : `${gate.argv?.[0]} did not start: check that it exists, is executable and is on PATH.`;
+        recordFailure(out, gate, `(${failure})`, false, stoppedReason(own, [
+            `${failure}: the gate never reached a verdict, so this is not a code finding. ${next}`,
+        ]));
+    }
+    emitGateStep(gate.label, failure, startedAt, out.failed[nFailed], false);
+    console.log(gateVerdictLine(gate.label, out.failed[nFailed], false, false));
+    return null;
+}
+/** A passing registry gate's withheld note (its reason file on exit 0), kept for the prefix cache. */
+function noteDegraded(out, judge, reasonFile) {
+    const note = readGateReason(reasonFile).join(' ');
+    if (note)
+        out.degraded.push({ judge, detail: note });
 }
 // A green run records its prefix key, unless a gate opted out: a later hit would replay a verdict
 // never reached. A cache hit is `partial` when coverage still ran, else `full`.
@@ -240,7 +285,7 @@ function finishRun(plan, startedAt, cache, gates, out) {
     if (!skip) {
         const durationMs = Date.now() - startedAt;
         if (out.skipped.length === 0)
-            recordPrefix(plan.cwd, { ...cache, durationMs });
+            recordPrefix(plan.cwd, { ...cache, durationMs, degraded: out.degraded });
         return finishGateTiming('deterministic', startedAt, 0, 'none');
     }
     const cachedDuration = typeof cachedPrefix?.duration_ms === 'number' ? cachedPrefix.duration_ms : undefined;

@@ -1,6 +1,7 @@
 /** The `ship_ci` telemetry row `wait.mts` appends after its verdict line. */
 import { devkitVersion } from '../../../../gate-engine/devkit-version.mjs';
 import { appendShipRow } from '../telemetry/row.mjs';
+import { failureDetail } from './classify.mjs';
 /**
  * The queryable half of the verdict, beside ship_pr on the same JSONL stream. Best-effort: telemetry
  * must never be the thing that fails a ship (ship-branch.sh writes its own rows under `|| true`).
@@ -21,6 +22,7 @@ export function recordCiEvent(result, pr, env = process.env) {
         waited_s: Math.round(result.elapsedMs / 1000),
         polls: result.polls,
         reason: result.unavailableReason ?? null,
+        detail: result.unavailableMessage ? failureDetail(result.unavailableMessage) : null,
         required: result.required ?? false,
         required_contexts: result.requiredContexts ?? null,
         attribution: result.attribution?.token ?? null,

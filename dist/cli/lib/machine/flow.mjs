@@ -17,7 +17,7 @@ import { chromium } from 'playwright-core';
 import { z } from 'zod';
 import { errorMessage } from '../ship/review/shared/common.mjs';
 import { boxOutput, screenshot, startRecording, stopRecording } from './box.mjs';
-import { provenance, recordFlow, shotFile, } from './manifest.mjs';
+import { claimIdSchema, provenance, recordFlow, shotFile, } from './manifest.mjs';
 export const VIEWPORT = { width: 1280, height: 720 };
 const FLOW_TIMEOUT_MS = 5 * 60_000;
 const CAPTURE_TIMEOUT_MS = 30_000;
@@ -47,6 +47,16 @@ const SHOT_NAME = /^[A-Za-z0-9_-]+$/;
 /** A step's own still is named `stepN-…`, so a flow's shot may not take such a name. */
 const STEP_SHOT = /^step\d+-/;
 const NO_STEP = 'the flow called no step(): wrap each thing a reviewer must see in `await step("what happens", async () => { … })`';
+/** A step's claims, refused before the step runs when one is not a claim id. */
+function claimIds(claim) {
+    // A flow is plain JS, so `claim` may hold anything: a nested list or an object whose text reads like
+    // an id is refused too, since manifest.json could no longer be read with it in.
+    const ids = [claim ?? []].flat();
+    const bad = ids.findIndex((id) => !claimIdSchema.safeParse(id).success);
+    if (bad >= 0)
+        throw new Error(`step claim ${JSON.stringify(ids[bad]) ?? String(ids[bad])} is not a claim id: use the C<n> of the "### C<n> · …" heading in the PR body this step shows`);
+    return [...new Set(ids)];
+}
 /** A page in the slot's own headless Chromium profile. */
 async function openHeadless(profile) {
     try {
@@ -254,11 +264,11 @@ export async function runFlow(input) {
     const recorder = box
         ? boxRecorder(box, evidence, flow)
         : pageRecorder(page, evidence, flow, pace);
-    const still = async (name) => {
+    const still = async (name, step) => {
         const file = shotFile(flow, name);
         await recorder.shot(file);
         if (!files.some((entry) => entry.file === file))
-            files.push({ file, kind: 'screenshot' });
+            files.push({ file, kind: 'screenshot', step });
     };
     const shot = async (name) => {
         if (!SHOT_NAME.test(name))
@@ -270,6 +280,7 @@ export async function runFlow(input) {
     const notes = narration(page);
     let steps = 0;
     const step = async (title, act, options) => {
+        const claims = claimIds(options?.claim);
         // Fixed here: steps a flow starts together must not share the counter's later value.
         const number = (steps += 1);
         const label = `${number} · ${title}`;
@@ -284,7 +295,7 @@ export async function runFlow(input) {
         await still(`step${number}-${title
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, '-')
-            .slice(0, 40)}`);
+            .slice(0, 40)}`, { number, title, claims });
         await notes.remove(marked?.overlay);
     };
     const proof = async (run) => {

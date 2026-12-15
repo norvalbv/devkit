@@ -29,6 +29,7 @@ import { LIGHT_JUDGE_MODEL } from './judge/judge-isolation.mjs';
 import { isAbsolute, resolve } from 'node:path';
 import { normalizeReviewPaths } from '../skills/_devkit/review-roots.mjs';
 import { parseJsonObject } from './config-json.mjs';
+import { z } from 'zod';
 export const CONFIG_FILENAME = 'guard.config.json';
 // Frink-agnostic defaults: old hardcoded BOUNDARIES / fanout roots are opt-in via guard.config.json.
 export const DEFAULTS = Object.freeze({
@@ -84,10 +85,10 @@ export const DEFAULTS = Object.freeze({
     indexPath: null,
     // Optional indexer refresh run before the matcher scans, so the gate judges the code being
     // committed rather than the last indexed state. null = never run one. It is ONLY run when an
-    // index already EXISTS in the PRIMARY checkout — never to cold-build one (a from-scratch index
+    // index this checkout owns already EXISTS — never to cold-build one (a from-scratch index
     // is minutes-to-hours and would read as a hung commit) and never through a worktree's linked
     // index (the indexer keys chunks repo-relative, so it would overwrite the primary's rows with
-    // the worktree's code). See matcher.mts refreshIndex.
+    // the worktree's code); a linked worktree refreshes its own copy (index-refresh.mts).
     indexCommand: null,
     // Hard wall-clock ceiling on indexCommand. Bounding ATTEMPTS is not enough — one attempt can
     // itself run for hours when the describe cache misses (a model/prompt-version change).
@@ -126,9 +127,11 @@ export const DEFAULTS = Object.freeze({
     noLog: false, // GUARD_NO_LOG / GUARD_DECISION_NO_LLM (+ FRINK_* aliases)
     noLlm: false,
 });
+const POSITIVE_MS = z.number().positive();
 /** Whole ms, rounded up (Node rejects a fractional child_process timeout); else undefined. */
 function positiveMs(v) {
-    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.ceil(v) : undefined;
+    const ms = POSITIVE_MS.safeParse(v);
+    return ms.success ? Math.ceil(ms.data) : undefined;
 }
 export function envVar(name) {
     const guard = process.env[`GUARD_${name}`];

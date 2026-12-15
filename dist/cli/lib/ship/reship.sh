@@ -460,19 +460,19 @@ if [ "$REWRITE" -eq 1 ]; then
     exit 1
   }
 
-  # The replacement must account for every path in the old PR. Rename detection is deliberately
-  # disabled so a rename requires both the deletion and addition. NUL records preserve all valid
-  # Git path bytes except NUL itself.
+  # The replacement must account for every old-PR path the base does not already hold identically;
+  # renames are not detected, so each half counts. NUL records keep every valid Git path byte.
   OLD_MERGE_BASE=$(git merge-base "$BASE" "$EXPECTED_REMOTE") || {
     echo "refusing rewrite: PR head and requested base have no common ancestor" >&2; exit 1
   }
   REQUIRED_SCOPE_FILE=$(mktemp "${TMPDIR:-/tmp}/reship-required.XXXXXX")
-  git diff --name-only --no-renames -z "$OLD_MERGE_BASE" "$EXPECTED_REMOTE" -- > "$REQUIRED_SCOPE_FILE"
+  git diff-tree -r --name-only --no-renames -z "$OLD_MERGE_BASE" "$EXPECTED_REMOTE" -- > "$REQUIRED_SCOPE_FILE"
   MISSING_SCOPE=()
   while IFS= read -r -d '' required_path; do
     required_seen=0
     for p in "${PATHS[@]}"; do [ "$p" = "$required_path" ] && { required_seen=1; break; }; done
-    [ "$required_seen" -eq 1 ] || MISSING_SCOPE+=("$required_path")
+    [ "$required_seen" -eq 1 ] || git diff-tree -r --quiet "$BASE" "$EXPECTED_REMOTE" -- ":(literal)$required_path" </dev/null ||
+      MISSING_SCOPE+=("$required_path")
   done < "$REQUIRED_SCOPE_FILE"
   if [ "${#MISSING_SCOPE[@]}" -gt 0 ] && [ "$REWRITE_RECEIPT_PROVEN" -eq 0 ]; then
     echo "rewrite brief omits paths from the existing PR:" >&2
@@ -538,8 +538,8 @@ WT="${TMPDIR:-/tmp}/devkit-reship-${BR//\//-}-$$"
 # contract as new-ship so an inherited, open-but-idle background-task pipe cannot block re-ship
 # forever. Back-compat stdin remains commit-only under --pr; omitting both flags preserves PR text.
 . "$SCRIPT_DIR/read-stdin-body.sh"
-if [ "$BODY_SET" -eq 1 ]; then BODY="$BODY_FLAG"
-elif [ "$BODY_FILE_SET" -eq 1 ] && [ "$BODY_FILE_PREREAD_SET" -eq 1 ]; then BODY="$BODY_FILE_PREREAD" # the bytes the --resume banner sized
+if [ "$BODY_SET" -eq 1 ]; then BODY="$BODY_FLAG"; ship_check_body_claims
+elif [ "$BODY_FILE_SET" -eq 1 ] && [ "$BODY_FILE_PREREAD_SET" -eq 1 ]; then BODY="$BODY_FILE_PREREAD"; ship_check_body_claims # the bytes the --resume banner sized
 elif [ "$BODY_FILE_SET" -eq 1 ] && [ "$BODY_FILE_PREREAD_SET" -eq 2 ]; then
   echo "--body-file: $BODY_FILE_PREREAD_ERR: $BODY_FILE_FLAG" >&2; ship_exit_donating 1 # as the banner said; never re-read
 elif [ "$BODY_FILE_SET" -eq 1 ]; then
@@ -547,12 +547,12 @@ elif [ "$BODY_FILE_SET" -eq 1 ]; then
   # cat + sentinel, never $(<file): command substitution strips EVERY trailing newline, silently
   # altering a deliberately-authored body before it is recorded.
   BODY=$(cat -- "$BODY_FILE_FLAG" && printf x) || { echo "--body-file: unreadable: $BODY_FILE_FLAG" >&2; ship_exit_donating 1; }
-  BODY=${BODY%x}
-elif [ "$RESUME" -eq 1 ]; then BODY="$RESUME_BODY"
+  BODY=${BODY%x}; ship_check_body_claims
+elif [ "$RESUME" -eq 1 ]; then BODY="$RESUME_BODY"; ship_check_body_claims
   # Replaying recorded bytes: warn now, before any gate, if --body-file has since been edited.
   BODY_DRIFT_TAIL=$(node "$SHIP_INTENT" body-drift --root "$ROOT" --branch "$BR" --generation "$RESUME_GENERATION") || BODY_DRIFT_TAIL=
-elif [ -t 0 ]; then BODY=""
-else ship_read_stdin_body; fi
+elif [ -t 0 ]; then BODY=""; ship_check_body_claims
+else ship_read_stdin_body; ship_check_body_claims; fi
 # Match new-ship: the body is the only stdin read, so hand descendants /dev/null and make credential
 # prompts fail loudly instead of suspending a background process group via SIGTTIN.
 exec 0</dev/null

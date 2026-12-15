@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, truncateSync, writeFileSync, } from 'node:fs';
 import { join } from 'node:path';
 import { artifactsDir } from '../../../baseline-status/regression/artifacts.mjs';
-import { RENDER_FILE } from '../media.mjs';
+import { NEAR_RENDER, RENDER_FILE, TEXT_CAP, TEXT_FILE } from '../media.mjs';
 /** The largest render uploaded: GitHub's image limit. */
 export const RENDER_CAP = 10 * 1024 * 1024;
 /** The repository's own git dir, shared by its worktrees and private to the user who owns it. */
@@ -38,14 +38,20 @@ export function handOffRenders(evidenceDir, handoff) {
         if (!plainEntry(from, 'dir'))
             continue;
         for (const name of readdirSync(from).sort()) {
-            if (!RENDER_FILE.test(name) || !plainEntry(join(from, name), 'file'))
+            const claimed = RENDER_FILE.test(name) || TEXT_FILE.test(name);
+            if (!(claimed || NEAR_RENDER.test(name)) || !plainEntry(join(from, name), 'file'))
                 continue;
             mkdirSync(join(handoff, run), { recursive: true, mode: 0o700 });
-            // An oversized render is never uploaded, so its bytes are never copied: an empty file of its
-            // size keeps what the renders step needs to say so.
+            // A name no pattern takes is passed on empty, for the renders step to say why it is not shown.
+            if (!claimed) {
+                writeFileSync(join(handoff, run, name), '');
+                continue;
+            }
+            // A render past what the renders step uploads (an image) or diffs (a text) is never read there,
+            // so its bytes are never copied: an empty file of its size keeps what it needs to say so.
             const { size } = lstatSync(join(from, name));
             const to = join(handoff, run, name);
-            if (size <= RENDER_CAP)
+            if (size <= (TEXT_FILE.test(name) ? TEXT_CAP : RENDER_CAP))
                 copyFileSync(join(from, name), to);
             else {
                 writeFileSync(to, '');

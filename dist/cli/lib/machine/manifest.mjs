@@ -8,6 +8,15 @@ import { z } from 'zod';
 import { withIndexCopy } from '../../../gate-engine/ratchets/commit-index.mjs';
 import { withProcessLock } from '../../../gate-engine/judge/process/process-lock.mjs';
 import { writeFileAtomic } from '../atomic-write.mjs';
+/** A PR claim's id, the `C<n>` of its `### C<n> · …` heading in the PR body. */
+export const claimIdSchema = z.string().regex(/^C[1-9]\d{0,2}$/);
+/** The step a still was taken at: its number, its title as the flow wrote it (a file name keeps only a
+ * slug of it), and the PR claims the flow says it shows. */
+const stepSchema = z.strictObject({
+    number: z.number().int().positive(),
+    title: z.string(),
+    claims: z.array(claimIdSchema),
+});
 const entrySchema = z.strictObject({
     file: z.string().min(1),
     kind: z.enum(['video', 'screenshot']),
@@ -19,6 +28,8 @@ const entrySchema = z.strictObject({
     sha256: z.string(),
     bytes: z.number().int().nonnegative(),
     capturedAt: z.string(),
+    /** Absent on a video, a `shot()` still, and every still recorded before steps were kept. */
+    step: stepSchema.optional(),
 });
 const manifestSchema = z.strictObject({ entries: z.array(entrySchema) });
 const gitText = (root, args, env) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8' }).trim();
@@ -42,7 +53,7 @@ export function recordFlow(dir, flow, files, facts) {
     return withManifestLock(dir, () => {
         const entries = files
             .filter(({ file }) => existsSync(join(dir, file)))
-            .map(({ file, kind }) => entryFor(dir, file, { ...facts, kind, flow }));
+            .map(({ file, kind, step }) => entryFor(dir, file, { ...facts, kind, flow, step }));
         const previous = readManifest(dir);
         const current = new Set(entries.map((entry) => entry.file));
         for (const old of previous)

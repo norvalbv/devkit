@@ -2,7 +2,8 @@
 // caller or another tool; ship only ever replaces the span between them.
 import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
-import { codeSpan, fencedJson, MAX_FAILURES, } from '../../baseline-status/regression/evidence.mjs';
+import { MAX_FAILURES, } from '../../baseline-status/regression/evidence.mjs';
+import { codeSpan, fencedJson } from '../../baseline-status/regression/markdown.mjs';
 import { EVIDENCE_ABSTENTIONS, EVIDENCE_STATUSES, } from './outcome.mjs';
 export const EVIDENCE_BEGIN = '<!-- devkit:evidence:begin -->';
 export const EVIDENCE_END = '<!-- devkit:evidence:end -->';
@@ -60,9 +61,33 @@ export function readCommentJson(text, open, schema) {
 }
 /** A zero-width space after the namespace keeps quoted marker text from ever parsing as a marker. */
 const defuse = (text) => text.replace(MARKER, '<!-- devkit:evidence​:');
-/** Caller-authored text never carries evidence: a pasted block is dropped, a stray marker defused. */
-export const callerText = (body) => defuse(body.replace(BLOCKS, ''));
-const clip = (text, limit) => text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+/** A claim's evidence region: devkit's lines under one `### C<n> · …` claim in the caller's text,
+ * with the blank lines devkit put above it. */
+// CRLF too: a body saved from GitHub's web editor has it, and a region left unmatched would be added
+// again under its claim on every write.
+const CLAIM_REGIONS = /(?:\r?\n){0,2}<!-- devkit:evidence:claim:(C[1-9]\d{0,2}):begin -->\r?\n(?:(?!<!-- devkit:evidence:claim:\1:begin -->)[\s\S])*?\r?\n<!-- devkit:evidence:claim:\1:end -->/g;
+export const claimRegionBegin = (id) => `<!-- devkit:evidence:claim:${id}:begin -->`;
+export const claimRegionEnd = (id) => `<!-- devkit:evidence:claim:${id}:end -->`;
+/** The claims-at-a-glance table above the first claim, and the blank lines devkit put below it. A
+ * region never spans another of its begin markers, so a stray one never takes caller text with it. */
+const SUMMARY_REGION = /<!-- devkit:evidence:summary:begin -->\r?\n(?:(?!<!-- devkit:evidence:summary:begin -->)[\s\S])*?\r?\n<!-- devkit:evidence:summary:end -->(?:\r?\n){0,2}/g;
+export const SUMMARY_BEGIN = '<!-- devkit:evidence:summary:begin -->';
+export const SUMMARY_END = '<!-- devkit:evidence:summary:end -->';
+/** `body` without devkit's claim regions or claims table, byte for byte as the caller wrote it. */
+export const withoutClaimRegions = (body) => body.replace(CLAIM_REGIONS, '').replace(SUMMARY_REGION, '');
+/** Caller-authored text never carries evidence: a pasted block or claim region is dropped, a stray
+ * marker defused. */
+export const callerText = (body) => defuse(withoutClaimRegions(body.replace(BLOCKS, '')));
+/** Where the evidence block sits in `body`, or null when it has none. */
+export function blockSpan(body) {
+    const match = BLOCK.exec(body);
+    return match ? { start: match.index, end: match.index + match[0].length } : null;
+}
+/** `text` cut to `limit` code points, never inside an emoji, a mark where it was cut. */
+export function clip(text, limit) {
+    const points = Array.from(text);
+    return points.length > limit ? `${points.slice(0, limit - 1).join('')}…` : text;
+}
 const flat = (text) => stripVTControlCharacters(text).replace(/\s+/g, ' ').trim();
 /** One line of untrusted text, bounded; still raw markdown, so a renderer escapes it for its context. */
 export const oneLine = (text) => clip(flat(text), MAX_DETAIL_CHARS);
@@ -142,7 +167,9 @@ function runLines(evidence) {
         ...details('Test command', [fencedJson(shown)]),
     ];
 }
-export function renderEvidenceBlock(outcome, evidence, verdict) {
+export function renderEvidenceBlock(outcome, evidence, verdict, 
+/** A data line of its own, e.g. the per-test results a claim's region reads. */
+extra) {
     const label = outcome.reason ? `${outcome.status} (${outcome.reason})` : outcome.status;
     const summary = `${STATUS_MARK[outcome.status]} <b>Regression evidence</b> · ${label}`;
     const content = [
@@ -163,6 +190,7 @@ export function renderEvidenceBlock(outcome, evidence, verdict) {
         // A line opening with a comment is a raw HTML block, so the slot trails the verdict's markdown.
         `${verdict ? `${plain(verdict.line)} ` : ''}${VERDICT_SLOT}`,
         defuse(content),
+        ...(extra ? [extra] : []),
         commentLine(DATA_OPEN, record),
         EVIDENCE_END,
     ].join('\n');

@@ -6,11 +6,15 @@
  * The engine indexes a repo IFF it finds `search-code.config.json` at the root (its opt-in gate),
  * so writing that file is what "enables search-code here" means.
  */
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { indexToInspect, primaryCheckout, usableChunksAt, } from '../../../gate-engine/co-occurrence/index-refresh.mjs';
+import { codebaseRegisterCommand, SEARCH_CODE_CONFIG, } from '../../../gate-engine/judge/mcp/registration-remedy.mjs';
 import { withGitignoreLock } from './gitignore-cache.mjs';
-import { writeIfAbsent } from '../fs-helpers.mjs';
-export const SEARCH_CODE_CONFIG = 'search-code.config.json';
+import { writeFileAtomic } from '../atomic-write.mjs';
+import { check } from '../doctor/check-result.mjs';
+import { readJson, writeIfAbsent } from '../fs-helpers.mjs';
+export { SEARCH_CODE_CONFIG };
 const INDEX_LINE = '.search-code/';
 const INDEX_PATH = '.search-code/index.db';
 /** What an overlay install git-excludes instead of writing the tracked `.gitignore`. */
@@ -26,8 +30,15 @@ const STARTER = `{
   }
 }
 `;
-const INDEXPATH_VALUE_RE = /("indexPath"\s*:\s*)(?:null|"[^"]*")/;
+const INDEXPATH_NULL_RE = /("indexPath"\s*:\s*)null/;
+// A JSON string literal, escapes included, so `\t` or `\u0020` is judged by what it decodes to.
+const INDEXPATH_STRING_RE = /("indexPath"\s*:\s*)"((?:[^"\\]|\\.)*)"/;
 const OPEN_BRACE_RE = /^(\s*\{\s*\n)/;
+// The real key only: a `"//indexCommand"` guidance key has a slash before the `i`, not a quote.
+const INDEXCOMMAND_KEY_RE = /"indexCommand"\s*:/;
+/** Refreshes the index before each dup scan, so an edited function is re-judged rather than dropped.
+ * search-code's own --timeout stays under the gate's 60 s indexCommandTimeoutMs kill. */
+export const DEFAULT_INDEX_COMMAND = 'search-code index --timeout 45s --no-wait --seed-files {staged-csv}';
 // Append, never rewrite: an edit landing after the read survives, and the lock keeps devkit's own
 // whole-file .gitignore rewriters (cache ensure, prune, repair) from overwriting the append.
 function ensureGitignoreLine(cwd, line, dryRun) {
@@ -46,28 +57,74 @@ function appendMissingLine(cwd, line, dryRun) {
         appendFileSync(p, `${sep}${line}\n`);
     console.log(`  ${dryRun ? '[dry-run] ensure' : '✓ ensured'} ${line} in .gitignore`);
 }
-// Point guard-dup's matcher at the index via guard.config.json `indexPath` (null = opted out). The
-// template ships no indexPath, so insert it; an existing value is replaced. Regex (not JSON
-// round-trip) preserves the //-comment guidance keys, matching the --scan-root patch in init.
-function setIndexPath(cwd, dryRun) {
+/** Does a JSON string literal's body decode to blank? A malformed escape counts as content. */
+function isBlankJsonString(body) {
+    try {
+        return JSON.parse(`"${body}"`).trim() === '';
+    }
+    catch {
+        return false;
+    }
+}
+/** Can init's regex insert add a key? It needs a newline right after `{`; unreadable reads as no. */
+function keyInsertable(cwd) {
+    try {
+        return OPEN_BRACE_RE.test(readFileSync(join(cwd, 'guard.config.json'), 'utf8'));
+    }
+    catch {
+        return false;
+    }
+}
+/** `raw` with indexPath wired: a configured path kept, a null or blank one replaced, an absent key
+ * inserted. Null when the layout takes no insert. */
+function withIndexPath(raw) {
+    const str = INDEXPATH_STRING_RE.exec(raw);
+    if (str && !isBlankJsonString(str[2] ?? ''))
+        return { next: raw, kept: true };
+    const value = `$1"${INDEX_PATH}"`;
+    if (str)
+        return { next: raw.replace(INDEXPATH_STRING_RE, value), kept: false };
+    if (INDEXPATH_NULL_RE.test(raw))
+        return { next: raw.replace(INDEXPATH_NULL_RE, value), kept: false };
+    if (!OPEN_BRACE_RE.test(raw))
+        return null;
+    return { next: raw.replace(OPEN_BRACE_RE, `$1  "indexPath": "${INDEX_PATH}",\n`), kept: false };
+}
+// Point guard-dup's matcher at the index via guard.config.json `indexPath` (null = opted out). Regex
+// (not JSON round-trip) preserves the //-comment guidance keys, matching the --scan-root patch in init.
+function wireIndex(cwd, dryRun) {
     const p = join(cwd, 'guard.config.json');
     if (!existsSync(p)) {
         console.log('  • no guard.config.json — skipped indexPath (enable the guards to wire dup search)');
         return;
     }
     const raw = readFileSync(p, 'utf8');
-    let next;
-    if (INDEXPATH_VALUE_RE.test(raw))
-        next = raw.replace(INDEXPATH_VALUE_RE, `$1"${INDEX_PATH}"`);
-    else
-        next = raw.replace(OPEN_BRACE_RE, `$1  "indexPath": "${INDEX_PATH}",\n`);
-    if (next === raw) {
+    const wired = withIndexPath(raw);
+    if (!wired) {
         console.log('  ! could not wire indexPath into guard.config.json (set it by hand)');
         return;
     }
-    if (!dryRun)
-        writeFileSync(p, next);
-    console.log(`  ${dryRun ? '[dry-run] set' : '✓ set'} indexPath in guard.config.json`);
+    const keptPath = wired.kept;
+    let next = wired.next;
+    // Any existing indexCommand, null included, is the consumer's call and stays as written.
+    const keptCommand = INDEXCOMMAND_KEY_RE.test(next);
+    const insertable = OPEN_BRACE_RE.test(next);
+    if (!keptCommand && insertable)
+        next = next.replace(OPEN_BRACE_RE, `$1  "indexCommand": "${DEFAULT_INDEX_COMMAND}",\n`);
+    // Through a symlinked config to its target, keeping that file's mode.
+    const target = realpathSync(p);
+    if (!dryRun && next !== raw)
+        writeFileAtomic(target, next, statSync(target).mode & 0o777);
+    const verb = dryRun ? '[dry-run] set' : '✓ set';
+    console.log(keptPath
+        ? '  • kept indexPath in guard.config.json'
+        : `  ${verb} indexPath in guard.config.json`);
+    if (keptCommand)
+        console.log('  • kept indexCommand in guard.config.json');
+    else if (insertable)
+        console.log(`  ${verb} indexCommand in guard.config.json`);
+    else
+        console.log(`  ! could not wire indexCommand — add "indexCommand": "${DEFAULT_INDEX_COMMAND}"`);
 }
 /** An `overlay` install edits no tracked file: its caller git-excludes SEARCH_CODE_WRITTEN instead of
  * the `.gitignore` line, and a guard.config.json git tracks keeps its bytes. */
@@ -79,13 +136,24 @@ export function installSearchCode(cwd, dryRun, overlay) {
     if (!overlay)
         ensureGitignoreLine(cwd, INDEX_LINE, dryRun);
     if (overlay?.configTracked)
-        console.log(`  ! guard.config.json is tracked, so overlay leaves it as is — export GUARD_INDEX_PATH=${INDEX_PATH} to wire the dup matcher`);
+        console.log(`  ! guard.config.json is tracked, so overlay leaves it as is — export GUARD_INDEX_PATH=${INDEX_PATH} GUARD_INDEX_COMMAND='${DEFAULT_INDEX_COMMAND}' to wire the dup matcher`);
     else
-        setIndexPath(cwd, dryRun);
+        wireIndex(cwd, dryRun);
     // The engine is REFERENCED, not vendored — print the install/index steps (devkit ships no engine).
     console.log('  ℹ needs the search-code engine + Ollama. Install once, then index this repo:');
     console.log('      bun add -g git+ssh://git@github.com/norvalbv/search-code.git');
     console.log('      search-code index');
+    printCodebaseRegistration(cwd);
+}
+/** Gates register and search the primary checkout, so a linked worktree's opt-in alone is not enough. */
+function printCodebaseRegistration(cwd) {
+    const primary = realpathSync(primaryCheckout(cwd) ?? cwd);
+    if (primary !== realpathSync(cwd) && !existsSync(join(primary, SEARCH_CODE_CONFIG))) {
+        console.log(`  ℹ gate reviewers search the primary checkout: run this there too, in ${primary}`);
+        return;
+    }
+    console.log('  ℹ gate reviewers search the index only once the codebase MCP server is registered (skip if it is):');
+    console.log(`      ${codebaseRegisterCommand(primary)}`);
 }
 // clean reversal: remove the devkit-written opt-in config. The `.search-code/` gitignore line is
 // pruned by clean's pruneGitignoreLine; the index dir is the engine's data — left in place.
@@ -96,4 +164,30 @@ export function removeSearchCode(cwd, dryRun) {
     if (!dryRun)
         rmSync(cfgPath);
     console.log(`  ${dryRun ? '[dry-run] remove' : '✓ removed'} ${SEARCH_CODE_CONFIG}`);
+}
+export const INDEX_REFRESH_CHECK = 'search-code refresh';
+/** Does guard.config.json literally carry `key`? resolveGuardConfig reads an explicit null (a declared
+ * opt-out) and an absent key alike, so only the raw file tells them apart. */
+export function guardConfigKeyPresent(cwd, key) {
+    try {
+        const raw = readJson(join(cwd, 'guard.config.json'));
+        return raw !== null && key in raw;
+    }
+    catch {
+        // Unparseable is already reported by the validity check; never read a declared opt-out from it.
+        return false;
+    }
+}
+/** doctor's advisory for a populated index with no indexCommand, whose edited functions the dup gate
+ * drops as stale. Silent on an empty index: a refresh there is a cold build on every commit.
+ * `fixable` only where --fix's re-run of init --search-code can add it: search-code is the recorded
+ * selection and the config is not on one line (the insert needs a newline after `{`). */
+export function indexCommandRows(cwd, indexPath, indexCommand, searchCodeSelected) {
+    if (!indexPath || indexCommand || guardConfigKeyPresent(cwd, 'indexCommand'))
+        return [];
+    if (!usableChunksAt(indexToInspect(indexPath, cwd).indexPath))
+        return [];
+    return [
+        check(INDEX_REFRESH_CHECK, 'DRIFT', 'guard.config.json sets no `indexCommand`, so the dup gate never refreshes the index: a function edited since the last index is dropped from its flagged pair as stale instead of re-judged', `add "indexCommand": "${DEFAULT_INDEX_COMMAND}" to guard.config.json (or export GUARD_INDEX_COMMAND). Deliberate? Write "indexCommand": null to declare it.`, searchCodeSelected && keyInsertable(cwd), true),
+    ];
 }

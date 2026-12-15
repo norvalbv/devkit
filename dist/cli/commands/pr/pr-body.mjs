@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { LockHeldError } from '../../../gate-engine/judge/process/process-lock.mjs';
 import { prIn } from '../../lib/ship/evidence/attach.mjs';
+import { claimProblems } from '../../lib/ship/evidence/claims.mjs';
+import { readClaimsConfig } from '../../lib/ship/evidence/config.mjs';
 import { readPull, replaceCallerText } from '../../lib/ship/evidence/pr-body.mjs';
 import { withPrEvidenceLock } from '../../lib/ship/evidence/publish-media.mjs';
 import { errorMessage } from '../../lib/ship/review/shared/common.mjs';
@@ -22,7 +24,10 @@ Usage:
 
 The new text replaces everything you wrote. The PR's <!-- devkit:evidence:begin --> … end block is
 carried below it unchanged, a block pasted into the new text is dropped, and anything else below the
-block (a bot summary) is not carried. No commit, push or gate runs. While a devkit ship on this
+block (a bot summary) is not carried. A description that states its changes as \`### C1 · …\` claims
+is checked first, as \`devkit ship\` checks it (guard.config.json \`"prClaims": {"require": true}\`
+requires claims), and devkit's evidence region under each claim is rebuilt from the evidence block.
+No commit, push or gate runs. While a devkit ship on this
 machine is still writing the PR's evidence it refuses and changes nothing; a writer elsewhere can
 still race it, because GitHub has no compare-and-set on a PR body.
 
@@ -30,7 +35,8 @@ still race it, because GitHub has no compare-and-set on a PR body.
 
 Exit codes:
   0  the description was written, or already matched
-  1  usage error, or gh failed — the message says whether the description may have changed`,
+  1  usage error, claims that need fixing, or gh failed — the message says whether the description
+     may have changed`,
 };
 /** Write under the PR's evidence lock, so a ship still publishing that PR is refused, never raced. */
 function publish(cwd, repo, pr, caller) {
@@ -88,6 +94,13 @@ export default function prBody(args, cwd) {
     let caller;
     try {
         caller = readFileSync(file === '-' ? 0 : file, 'utf8');
+        const problems = claimProblems(caller, readClaimsConfig(cwd).require);
+        if (problems.length) {
+            say(`the claims need fixing; ${NOT_CHANGED}:`);
+            for (const problem of problems)
+                console.error(`  - ${problem}`);
+            return 1;
+        }
         readPull(repo, picked.pr); // a PR that cannot be read is refused before any write
     }
     catch (error) {

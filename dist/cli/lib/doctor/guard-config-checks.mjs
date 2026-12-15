@@ -41,7 +41,8 @@ import { parseModelSpec } from '../../../gate-engine/judge/codex/model-spec.mjs'
 import { claudeFamilyEnvLine, claudeFamilyKeyLine, } from '../../../gate-engine/judge/outage/family-override.mjs';
 import { REVIEWERS } from '../../../gate-engine/review/reviewers.mjs';
 import { detectStack } from '../detect-stack.mjs';
-import { packageDir, readJson } from '../fs-helpers.mjs';
+import { packageDir } from '../fs-helpers.mjs';
+import { DEFAULT_INDEX_COMMAND, INDEX_REFRESH_CHECK, guardConfigKeyPresent, indexCommandRows, } from '../install/install-search-code.mjs';
 import { check } from './check-result.mjs';
 import { JUDGE_AUTH_CHECK, judgeAuthResult } from './judge/judge-auth.mjs';
 import { activeModelEnvOverrides, CLAUDE_RUNTIME_CHECK, claudeBindable, claudeRuntimeResult, explicitFamilyKeys, FAMILY_STALE_CHECK, familyStaleResult, judgeGuardsOf, resolvedJudgeModels, } from './judge/judge-family.mjs';
@@ -51,22 +52,6 @@ export const SEARCH_INDEX_CHECK = 'search-code index';
 const DEFAULT_INDEX = '.search-code/index.db';
 // Devkit modules are .mts in source and .mjs when installed; runtime string paths need the live ext.
 const SELF_EXT = import.meta.url.endsWith('.mts') ? '.mts' : '.mjs';
-/**
- * Does guard.config.json literally carry an `indexPath` key? An explicit `"indexPath": null` is a
- * DECLARED matcher opt-out; an absent key is only an absence. resolveGuardConfig collapses both to
- * null, so the raw file is the one place that difference survives — and it is what gives a repo a
- * way to say "no index here, on purpose" instead of carrying a permanent drift warning.
- */
-function indexPathKeyPresent(cwd) {
-    try {
-        const raw = readJson(join(cwd, 'guard.config.json'));
-        return raw !== null && 'indexPath' in raw;
-    }
-    catch {
-        // Unparseable is already reported by the validity check; never read a declared opt-out from it.
-        return false;
-    }
-}
 /**
  * Is the matcher wired by an env var this process cannot see in guard.config.json?
  *
@@ -116,7 +101,7 @@ export function checkSearchIndex(cwd, resolved, searchCodeSelected) {
     }
     if (envWired())
         return check(SEARCH_INDEX_CHECK, 'OK', 'matcher wired via SEARCH_CODE_DB');
-    if (indexPathKeyPresent(cwd)) {
+    if (guardConfigKeyPresent(cwd, 'indexPath')) {
         return check(SEARCH_INDEX_CHECK, 'OK', 'matcher opted out by explicit `"indexPath": null`');
     }
     const onDisk = existsSync(join(cwd, DEFAULT_INDEX));
@@ -130,7 +115,7 @@ export function checkSearchIndex(cwd, resolved, searchCodeSelected) {
     // --search-code otherwise, so promising a repair there would be a warning that never clears.
     const remediation = searchCodeSelected
         ? 'run `devkit doctor --fix` (re-runs init --search-code, which also writes search-code.config.json and a .gitignore line)'
-        : `run \`devkit init --search-code\`, or set "indexPath": "${DEFAULT_INDEX}" in guard.config.json (or GUARD_INDEX_PATH / SEARCH_CODE_DB). Deliberate? Write "indexPath": null to declare it.`;
+        : `run \`devkit init --search-code\`, or set "indexPath": "${DEFAULT_INDEX}" and "indexCommand": "${DEFAULT_INDEX_COMMAND}" in guard.config.json (or GUARD_INDEX_PATH / SEARCH_CODE_DB). Deliberate? Write "indexPath": null to declare it.`;
     return check(SEARCH_INDEX_CHECK, 'DRIFT', detail, remediation, searchCodeSelected);
 }
 /**
@@ -178,7 +163,7 @@ judges) {
     const resolved = cfg.indexPath ?? null;
     const results = [check('guard.config.json', 'OK', 'valid (resolveGuardConfig parsed it)')];
     if (dupSelected)
-        results.push(checkSearchIndex(cwd, resolved, searchCodeSelected));
+        results.push(checkSearchIndex(cwd, resolved, searchCodeSelected), ...indexCommandRows(cwd, resolved, cfg.indexCommand, searchCodeSelected));
     const topology = reviewTopology(cwd, cfg.review);
     if (topology)
         results.push(topology);
@@ -289,12 +274,11 @@ export async function adviseSearchIndex(cwd, sel) {
         review: false,
         sentry: false,
     });
-    const index = results.find((r) => r.name === SEARCH_INDEX_CHECK);
-    if (!index)
-        return;
-    console.log(`  ${index.status === 'OK' ? '✓' : '⚠'} ${index.name}: ${index.detail}`);
-    if (index.status !== 'OK' && index.remediation)
-        console.log(`      → ${index.remediation}`);
+    for (const row of results.filter((r) => [SEARCH_INDEX_CHECK, INDEX_REFRESH_CHECK].includes(r.name))) {
+        console.log(`  ${row.status === 'OK' ? '✓' : '⚠'} ${row.name}: ${row.detail}`);
+        if (row.status !== 'OK' && row.remediation)
+            console.log(`      → ${row.remediation}`);
+    }
 }
 /**
  * Codex-runtime advisory for the doctor modes that short-circuit before collectResults (self-host

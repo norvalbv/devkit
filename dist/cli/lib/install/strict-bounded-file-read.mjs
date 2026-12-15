@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, } from 'node:fs';
-function codeOf(error) {
+export function codeOf(error) {
     return error.code;
 }
 function sameFile(left, right) {

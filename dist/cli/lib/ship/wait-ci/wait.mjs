@@ -9,7 +9,7 @@ import { setTimeout as sleepFor } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { CHECK_BUCKETS, CHECKS_JSON_FIELDS, parseChecksJson, } from './checks-json.mjs';
 export { CHECK_BUCKETS, CHECKS_JSON_FIELDS, parseChecksJson };
-import { classifyChecksFailure } from './classify.mjs';
+import { classifyChecksFailure, failureDetail } from './classify.mjs';
 import { headRunsPoller } from './head-runs.mjs';
 import { requiredSetPoller } from './required.mjs';
 import { withFailedSteps } from './steps.mjs';
@@ -99,8 +99,11 @@ export function verdictLine(result, pr) {
             return `${head} cancelled=${linked(result.cancelled)}`;
         case 'timed-out':
             return `${head} pending=${named(result.pending)} waited=${Math.round(result.elapsedMs / 1000)}s`;
-        case 'unavailable':
-            return `${head} reason=${result.unavailableReason ?? 'gh-failed'}`;
+        case 'unavailable': {
+            // Free text, so it goes last: a token-wise reader of reason= never sees it.
+            const detail = failureDetail(result.unavailableMessage ?? '');
+            return `${head} reason=${result.unavailableReason ?? 'gh-failed'}${detail ? ` detail=${detail}` : ''}`;
+        }
         default:
             return `${head} checks=${Object.values(result.counts).reduce((a, b) => a + b, 0)}`;
     }
@@ -175,10 +178,11 @@ export async function waitForChecks(options) {
             const unreachable = result.reason === 'gh-unreachable';
             if (PERMANENT.has(result.reason) || (!unreachable && ++transient >= transientBudget))
                 return done('unavailable', result);
+            const detail = failureDetail(result.message);
             if (!unreachable)
-                say(`ci: ${result.reason} — retrying (${transient}/${transientBudget})`);
+                say(`ci: ${result.reason} — retrying (${transient}/${transientBudget}): ${detail}`);
             else if (failStreak === 1)
-                say(`ci: gh unreachable (${oneLine(result.message).slice(0, 120)})`);
+                say(`ci: gh unreachable (${detail})`);
             else
                 say('ci: gh unreachable — retrying until the deadline');
         }
@@ -242,7 +246,7 @@ export function ghChecksPoller(options) {
         return {
             kind: 'unavailable',
             reason: 'gh-json-unparseable',
-            message: `gh pr checks returned JSON this reader cannot use: ${raw.slice(0, 200)}`,
+            message: `gh pr checks returned JSON this reader cannot use: ${raw}`,
         };
     };
     return () => {

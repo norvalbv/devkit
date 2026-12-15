@@ -1,10 +1,8 @@
-// A PR body's `### C1 · <what changed>` claims: checked before any gate, each with a devkit-written
-// region under it showing only that claim's evidence (its tests on red and green, its QA stills).
+// A PR body's `### C1 · <what changed>` claims: parsed, checked before any gate, and the per-test
+// results their evidence regions read (the regions are drawn in claim-regions/regions.mts).
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
-import { codeSpan } from '../../baseline-status/regression/markdown.mjs';
-import { blockSpan, claimRegionBegin, claimRegionEnd, commentLine, plain, readCommentJson, readEvidenceBlock, withoutClaimRegions, } from './block.mjs';
-import { inlineText, taggedStills } from './media.mjs';
+import { blockSpan, commentLine, readCommentJson, withoutClaimRegions } from './block.mjs';
 /** The lines a claim may carry under its heading, in the order the template lists them. */
 const LABELS = ['Code', 'Why', 'Tests', 'Shown', 'Not checked', 'Decide'];
 /** A claim says how it is shown, or what was not checked, on at least one of these. */
@@ -38,7 +36,15 @@ export function parseClaims(body) {
         if (node.type === 'heading' && node.depth <= 3) {
             const match = node.depth === 3 ? HEADING.exec(body.slice(start, end)) : null;
             open = match
-                ? { id: match[1], title: match[2], namesCode: hasCode(node), lines: [], tests: [], end }
+                ? {
+                    id: match[1],
+                    title: match[2],
+                    namesCode: hasCode(node),
+                    lines: [],
+                    tests: [],
+                    start,
+                    end,
+                }
                 : null;
             if (open)
                 claims.push(open);
@@ -72,7 +78,7 @@ export function parseClaims(body) {
     }
     return claims;
 }
-const has = (claim, wanted) => claim.lines.some((line) => line.label === wanted);
+export const hasLine = (claim, wanted) => claim.lines.some((line) => line.label === wanted);
 /** What is wrong with `body`'s claims; with `require`, a body without one is wrong too. */
 export function claimProblems(body, require) {
     const claims = parseClaims(withoutClaimRegions(body));
@@ -93,7 +99,7 @@ export function claimProblems(body, require) {
             problems.push(`${id}'s heading says nothing after its id`);
         if (claim.namesCode)
             problems.push(`${id}'s heading names code: keep it to what changed for a user or caller, and put code names on its Code: line`);
-        if (!EVIDENCE_LABELS.some((wanted) => has(claim, wanted)))
+        if (!EVIDENCE_LABELS.some((wanted) => hasLine(claim, wanted)))
             problems.push(`${id} has no Tests:, Shown: or Not checked: line: say how it is shown, or what you did not check`);
         if (claim.lines.some((line) => line.label === 'Tests' && INCOMPLETE_NAME.test(line.text)))
             problems.push(`${id}'s Tests: line names a test without a complete quoted name: write \`file\` › "test name"`);
@@ -121,6 +127,8 @@ const storedSchema = z.strictObject({
     })),
     omitted: z.number().int().nonnegative(),
 });
+/** The stored per-test results in an evidence block's text, or null when it holds none. */
+export const storedTests = (block) => readCommentJson(block, TESTS_OPEN, storedSchema);
 /** The stored list stays small: a claim names a handful of tests, and the body has a size limit. */
 const MAX_STORED_TESTS = 120;
 const MAX_STORED_CHARS = 12_000;
@@ -130,7 +138,7 @@ const CHECKOUT = /^<checkout>\//;
 const testKey = (result) => `${result.file}\0${result.fullName}`;
 /** Whether `ref` names `result`: the same file (or one ending in it) and, when given, its full
  * name, its describe path, or its own title. */
-function names(ref, result) {
+export function namesTest(ref, result) {
     const sameFile = result.file === ref.file || result.file.endsWith(`/${ref.file}`);
     if (!sameFile)
         return false;
@@ -149,7 +157,7 @@ export function testsDataLine(evidence, head, claims) {
     const refs = claims.flatMap((claim) => claim.tests);
     const rank = (result) => {
         const key = testKey(result);
-        if (refs.some((ref) => names(ref, { ...result, title: result.path?.at(-1) })))
+        if (refs.some((ref) => namesTest(ref, { ...result, title: result.path?.at(-1) })))
             return 0;
         return red.get(key)?.status === 'failed' && green.get(key)?.status === 'passed' ? 1 : 2;
     };
@@ -196,140 +204,4 @@ export function testsDataLine(evidence, head, claims) {
         stored.tests.push(entry);
     }
     return commentLine(TESTS_OPEN, stored);
-}
-function claimData(body, head) {
-    const span = blockSpan(body);
-    const block = span ? body.slice(span.start, span.end) : null;
-    return {
-        head,
-        stored: readCommentJson(block, TESTS_OPEN, storedSchema),
-        outcome: readEvidenceBlock(body, head ?? ''),
-        stills: taggedStills(body),
-    };
-}
-const short = (sha) => `\`${sha.slice(0, 12)}\``;
-const SHOWN_TESTS = 4;
-const SHOWN_STILLS = 2;
-const clip = (text, limit) => text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
-const span = (text) => codeSpan(clip(text.replace(/\s+/g, ' ').trim(), 160));
-/** The tests line(s) of a claim's region: how the tests it names ran on red and on green. */
-function testLines(claim, data, compact) {
-    const { stored, outcome } = data;
-    if (!stored) {
-        const why = !outcome
-            ? 'ship has not recorded a red/green run for this PR'
-            : outcome.status === 'not-run'
-                ? `not run${outcome.reason ? ` (${outcome.reason})` : ''}`
-                : outcome.status === 'inconclusive'
-                    ? `the red/green run was inconclusive: ${clip(plain(outcome.detail), 200)}`
-                    : `this PR's evidence was recorded without per-test results`;
-        return [`⚪ **Tests** · not checked by devkit: ${why}`];
-    }
-    const tests = stored.tests.map((test) => ({ ...test, path: stored.files[test.file] ?? '' }));
-    // Each stored entry is its own test: two may share a bounded name, never an entry.
-    const matched = new Set();
-    const unmatched = [];
-    for (const ref of claim.tests) {
-        const hits = tests.filter((test) => names(ref, { file: test.path, name: test.name, title: test.title }));
-        if (!hits.length)
-            unmatched.push(ref);
-        for (const hit of hits)
-            matched.add(hit);
-    }
-    const all = [...matched.values()];
-    const notLoaded = (test) => test.red === null &&
-        stored.redNotLoaded.some((file) => file === test.path || file.endsWith(`/${test.path}`));
-    const flipped = all.filter((test) => test.red === 'failed' && test.green === 'passed');
-    const fresh = all.filter((test) => notLoaded(test) && test.green === 'passed');
-    const failing = all.filter((test) => test.green === 'failed');
-    const both = all.filter((test) => test.red === 'passed' && test.green === 'passed');
-    const count = (n, one, many) => n === 1 ? `1 test ${one}` : `${n} tests ${many}`;
-    const at = data.head && stored.head !== data.head
-        ? ` · run at ${short(stored.head)}, before the latest push`
-        : '';
-    const headline = failing.length
-        ? `❌ **Tests** · ${count(failing.length, 'fails', 'fail')} on the head`
-        : flipped.length || fresh.length
-            ? `✅ **Tested** · ${[
-                flipped.length
-                    ? `${count(flipped.length, 'fails on the base and passes', 'fail on the base and pass')} on the head`
-                    : '',
-                fresh.length
-                    ? `${count(fresh.length, 'is new and passes on the head (its file', 'are new and pass on the head (their file')} did not load on the base)`
-                    : '',
-            ]
-                .filter(Boolean)
-                .join('; ')}`
-            : both.length
-                ? `☑️ **Tests** · ${count(both.length, 'passes, but passed on the base too, so it does', 'pass, but passed on the base too, so they do')} not show this change`
-                : all.length
-                    ? `⚪ **Tests** · ${count(all.length, 'ran', 'ran')} without going from red to green (skipped, or absent on the base)`
-                    : `⚠️ **Tests** · no test in the recorded run matches this claim's Tests: line`;
-    if (compact)
-        return [`${headline}${at}`];
-    const detail = [
-        ...failing.map((test) => `- ${span(test.name)} fails on the head: ${span(test.message ?? '')}`),
-        ...flipped.map((test) => `- ${span(test.name)} · on the base: ${span(test.message ?? 'failed')}`),
-        ...fresh.map((test) => `- ${span(test.name)} · new`),
-    ];
-    const more = detail.length - SHOWN_TESTS;
-    return [
-        `${headline}${at}`,
-        ...detail.slice(0, SHOWN_TESTS),
-        ...(more > 0 ? [`- … and ${more} more`] : []),
-        ...unmatched.map((ref) => `- no recorded test matches ${span(ref.file)}${ref.name ? ` › ${span(ref.name)}` : ''}${stored.omitted ? ` (${stored.omitted} tests were not stored)` : ''}`),
-    ];
-}
-/** The QA lines of a claim's region: the stills whose flow step was tagged with this claim. */
-function shownLines(claim, data, compact) {
-    const tagged = data.stills.filter((still) => still.claims.includes(claim.id));
-    const stills = tagged.flatMap((still) => (still.url ? [{ ...still, url: still.url }] : []));
-    if (!stills.length && tagged.length)
-        return [`⏳ **Shown** · the QA still tagged ${claim.id} is still being uploaded`];
-    if (!stills.length)
-        return has(claim, 'Shown')
-            ? [
-                `⚠️ **Shown** · no uploaded QA still is tagged ${claim.id}: pass \`claim: '${claim.id}'\` to the \`step()\` that shows it and re-run the flow, or see the QA capture's notes for a still left out`,
-            ]
-            : [];
-    const name = (still) => `${still.flow} step ${still.step}`;
-    const listed = stills.map((still) => `[${name(still)}](${still.url})`).join(', ');
-    if (compact)
-        return [`📸 **Shown** · ${listed}`];
-    return [
-        `📸 **Shown** · ${stills.map((still) => `${name(still)}: ${inlineText(clip(still.title, 120))}`).join(' · ')}`,
-        ...stills
-            .slice(0, SHOWN_STILLS)
-            .flatMap((still) => ['', `<img src="${still.url}" width="360" alt="${name(still)}">`]),
-    ];
-}
-function region(claim, data, compact) {
-    // Each group is its own paragraph: a line right after a list item would join that item.
-    const groups = [
-        has(claim, 'Tests') ? testLines(claim, data, compact) : [],
-        shownLines(claim, data, compact),
-    ].filter((group) => group.length);
-    if (!groups.length)
-        return null;
-    const lines = groups.flatMap((group, at) => (at ? ['', ...group] : group));
-    return [
-        claimRegionBegin(claim.id),
-        `> <sub>devkit ship · evidence for ${claim.id}</sub>`,
-        '>',
-        ...lines.map((line) => (line ? `> ${line}` : '>')),
-        claimRegionEnd(claim.id),
-    ].join('\n');
-}
-/** `body` with a fresh evidence region under each claim, built from what the body's evidence block
- * holds; `head` is the PR's current head, when known. Idempotent, and a no-op without claims. */
-export function refreshClaims(body, head, compact = false) {
-    const text = withoutClaimRegions(body);
-    const claims = parseClaims(text);
-    if (!claims.length)
-        return text;
-    const data = claimData(text, head);
-    return claims.reduceRight((out, claim) => {
-        const lines = region(claim, data, compact);
-        return lines ? `${out.slice(0, claim.end)}\n\n${lines}${out.slice(claim.end)}` : out;
-    }, text);
 }

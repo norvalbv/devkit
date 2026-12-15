@@ -4,7 +4,9 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../../atomic-write.mjs';
 import { superviseGateCommand } from '../../ship/review/process/gate-supervisor.mjs';
-import { concludeRegression, parseVitestRegressionReport, REGRESSION_EVIDENCE_SCHEMA, renderRegressionEvidence, sha256, } from './evidence.mjs';
+import { concludeRegression, parseVitestRegressionReport, REGRESSION_EVIDENCE_SCHEMA, sha256, } from './evidence.mjs';
+import { withArtifactsDir } from './artifacts.mjs';
+import { renderRegressionEvidence } from './markdown.mjs';
 import { createRegressionClone, linkRegressionDependencies, prepareRegressionReportPath, prepareRegressionRepository, readRegressionReport, regressionCloneCwd, regressionTempBase, RegressionUsageError, snapshotRegressionCaller, } from './repository.mjs';
 import { regressionCaptureSignals, superviseWindowsRegressionHelper, } from './windows-supervisor.mjs';
 const NO_REPORT = {
@@ -15,6 +17,8 @@ const NO_REPORT = {
     failures: [],
     fileErrors: [],
     tests: null,
+    results: [],
+    resultsOmitted: 0,
 };
 class InterruptedError extends Error {
     status;
@@ -137,15 +141,8 @@ function captureVitestReport(name, clone, prefix, reportPath, evidenceDir, depen
         const parsed = parseVitestRegressionReport(report.bytes.toString('utf8'), clone, dependencySource);
         if (exitCode === 0 && !parsed.success)
             throw new Error('Vitest report success is false despite command exiting 0');
-        return {
-            reportFile: outputName,
-            reportSha256,
-            reportError: null,
-            testCounts: parsed.counts,
-            failures: parsed.failures,
-            fileErrors: parsed.fileErrors,
-            tests: parsed.tests,
-        };
+        const { success: _success, counts: testCounts, ...summary } = parsed;
+        return { reportFile: outputName, reportSha256, reportError: null, testCounts, ...summary };
     }
     catch (error) {
         return {
@@ -163,7 +160,7 @@ async function runOperand(name, clone, prefix, command, vitestReport, dependency
     const stdoutPath = join(evidenceDir, `${name}.stdout.log`);
     const stderrPath = join(evidenceDir, `${name}.stderr.log`);
     const commandResultPath = join(evidenceDir, `${name}.command.json`);
-    const result = await runManaged(command, cwd, stdoutPath, stderrPath, commandResultPath, ownershipToken, signalGuard);
+    const result = await withArtifactsDir(evidenceDir, name, () => runManaged(command, cwd, stdoutPath, stderrPath, commandResultPath, ownershipToken, signalGuard));
     const report = vitestReport
         ? captureVitestReport(name, clone, prefix, vitestReport, evidenceDir, dependencySource, result.exitCode)
         : NO_REPORT;
@@ -191,6 +188,8 @@ function operandEvidence(name, requestedRef, sha, run) {
         testCounts: run.testCounts,
         failures: run.failures,
         fileErrors: run.fileErrors,
+        results: run.results,
+        resultsOmitted: run.resultsOmitted,
     };
 }
 function removeClone(path) {

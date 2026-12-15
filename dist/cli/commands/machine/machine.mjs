@@ -57,7 +57,8 @@ environment, which the app inherits. \`up\` waits until the app answers HTTP on 
 A flow is \`export default async ({ page, url, step, shot, exec }) => { … }\`, written as
 \`await step('what happens', async () => { … }, { focus: locator })\`: each step is captioned, held
 on its result and saved as a still, with \`focus\` marked (\`mark: 'dim'\` darkens the rest
-instead of outlining it). A flow with no step fails. Assert with node:assert/strict and locator
+instead of outlining it) and \`claim: 'C1'\` naming the PR body claim it shows, which labels the
+still in the PR's QA capture. A flow with no step fails. Assert with node:assert/strict and locator
 waits; \`shot('name')\` takes an extra still. With "devtools",
 \`page\` is your app's window and \`url\` its own address. In full mode \`page\` is
 whatever answers DevTools on the desktop (its Chromium, or an app started with

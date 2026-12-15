@@ -81,6 +81,8 @@ const MAX_FILE_BYTES = 2_000_000;
 const CRLF_RE = /\r\n/g;
 // Trailing blank lines — stripped before any tail window is taken (see chunkBody).
 const TRAILING_BLANK_RE = /\s*\n\s*$/;
+// Index paths are normalized to '/' at the read boundary (a Windows index stores backslashes).
+const BACKSLASH_RE = /\\/g;
 /**
  * The symbol body: the last `endLine - startLine + 1` lines of raw_code, with search-code's import
  * prelude dropped. Clamped (a body longer than raw_code yields the whole of it) and CRLF-normalized,
@@ -233,6 +235,22 @@ export function usableChunkCount(db) {
     }
     catch {
         return null;
+    }
+}
+/** Chunks with a symbol but no embedding (an index run that stopped short); [] on any DB error. */
+export function pendingChunks(db) {
+    try {
+        return db
+            .prepare('SELECT rowid AS id, file_path, symbol_name FROM chunks WHERE symbol_name IS NOT NULL AND (embedding IS NULL OR code_embedding IS NULL)')
+            .all()
+            .map((r) => ({
+            id: Number(r.id),
+            file: String(r.file_path).replace(BACKSLASH_RE, '/'),
+            symbol: String(r.symbol_name),
+        }));
+    }
+    catch {
+        return [];
     }
 }
 /** The matcher's exit-2 reason for an index with no usable chunk: nothing was compared, so it is

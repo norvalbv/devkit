@@ -46,15 +46,16 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { envBool, resolveFromCwd, resolveGuardConfig } from '../config.mjs';
-import { exitGate, failLine } from '../deterministic/reason.mjs';
+import { exitDegradedPass, exitGate, failLine } from '../deterministic/reason.mjs';
 import { ALLOWLIST_CLI, loadAllowlist as loadAllowlistFile, saveAllowlist, symFileKey, } from './allowlist-io.mjs';
 import { flagReader } from './argv.mjs';
 import { loadChangedSet } from './changed-files.mjs';
-import { buildVectors, canVerify, chunkColumns, dot, emptyIndexMessage, freshnessNotice, orderKey, partitionFresh, USABLE_CHUNK_WHERE, verifierForIndex, } from './chunk-index.mjs';
+import { buildVectors, canVerify, chunkColumns, dot, emptyIndexMessage, freshnessNotice, orderKey, partitionFresh, pendingChunks, USABLE_CHUNK_WHERE, verifierForIndex, } from './chunk-index.mjs';
 import { scoreLabels, symKey } from './bench/score-labels.mjs';
 import { classifyPair } from './classify.mjs';
 import { isExpired } from './decay.mjs';
-import { cleanLine, linkedWorktreeIndex, missingIndexMessage, refreshIndex, reportUnindexed, } from './index-refresh.mjs';
+import { linkedWorktreeIndex, missingIndexMessage, refreshIndex } from './index-refresh.mjs';
+import { cleanLine, reportDegraded } from './freshness/withheld.mjs';
 const pairName = (p) => `${p.symbolA} <> ${p.symbolB}`; // a blocked pair, in the gate's reason
 // The allowlist entry shape (AllowlistPair), its order-insensitive key (symFileKey), and
 // the corruption-refusing loader/atomic writer now live in ./allowlist-io.mts — shared with
@@ -117,8 +118,9 @@ if (!existsSync(dbPath))
     cannotRun(missingIndexMessage(dbPath, cfg));
 // Judge the code being COMMITTED, not the last indexed state. Silently no-ops unless refreshing
 // is safe here — index-refresh.mts documents the two ways an unconditional refresh goes wrong.
-refreshIndex(dbPath, cfg);
-const unindexedScope = { ...cfg, includeTests: INCLUDE_TESTS, indexPath: dbPath };
+const changedSet = CHANGED ? loadChangedSet(cfg.cwd) : null;
+const pendingBefore = refreshIndex(dbPath, cfg, changedSet);
+const degradedScope = { ...cfg, includeTests: INCLUDE_TESTS, indexPath: dbPath, gate: GATE };
 // allowlistPath resolves from DEFAULTS (a non-null string) so this never fires at
 // runtime, but resolveFromCwd's contract is string|null — guard it (fail-open, like
 // the index) so every downstream read/write sees a definite string.
@@ -133,7 +135,6 @@ const allowlistPath = allowlistPathRaw;
 // the module-scope path + this gate's label so the refusal message reads "co-occurrence
 // matcher: …" exactly as before.
 const loadAllowlist = () => loadAllowlistFile(allowlistPath, 'co-occurrence matcher');
-const changedSet = CHANGED ? loadChangedSet(cfg.cwd) : null;
 // ── Load + normalize ────────────────────────────────────────────────────────
 let db;
 let rows;
@@ -261,13 +262,11 @@ function runScan() {
     console.log(`${ONLY_NEW ? 'New candidates' : 'Candidates'}: ${pairs.length}  (exact ${byTier.exact} | near ${byTier.near} | drifted ${byTier.drifted})\n`);
     // Before the clean short-circuit: a withheld finding must still be visible, or "clean" reads as
     // "nothing there" when it really means "the index disagrees with the disk".
-    for (const l of freshnessNotice(dropped, { verified: verifier.enabled, blocking: false }))
-        console.log(l);
-    const skipped = reportUnindexed(changedSet, rows, unindexedScope);
+    const withheld = reportDegraded({ changed: changedSet, rows, dropped, db, pendingBefore }, degradedScope);
     if (ONLY_NEW && pairs.length === 0) {
-        console.log(cleanLine(skipped));
+        console.log(cleanLine(withheld !== ''));
         if (GATE)
-            process.exit(0);
+            exitDegradedPass(withheld);
         return;
     }
     const displayed = [];
@@ -304,7 +303,7 @@ function runScan() {
         exitGate(1, [...displayed.map(pairName), ...notice]);
     }
     if (GATE)
-        exitGate(0, []);
+        exitDegradedPass(withheld);
 }
 function runBench() {
     const { pairs: labels } = JSON.parse(readFileSync(labelsPath, 'utf8'));
@@ -374,9 +373,13 @@ function runBaseline() {
 function runReconcile() {
     // loadAllowlist() refuses (exit 2) on a corrupt-but-present file, so reconcile can't wipe it.
     const detected = new Set(detect(KNOBS).map(symFileKey));
+    // An unembedded chunk cannot be detected, so its approvals are unjudged, not resolved.
+    const pending = new Set(pendingChunks(db).map((c) => `${c.symbol}\0${c.file}`));
+    const live = (p) => detected.has(symFileKey(p)) ||
+        [`${p.symbolA}\0${p.fileA}`, `${p.symbolB}\0${p.fileB}`].some((k) => pending.has(k));
     const { pairs, clones } = loadAllowlist();
-    const kept = pairs.filter((p) => detected.has(symFileKey(p)));
-    const dropped = pairs.filter((p) => !detected.has(symFileKey(p)));
+    const kept = pairs.filter(live);
+    const dropped = pairs.filter((p) => !live(p));
     console.log(`Reconcile: ${pairs.length} pair(s) → keep ${kept.length}, drop ${dropped.length} (no longer a current candidate).`);
     for (const p of dropped)
         console.log(`  drop  ${p.symbolA} <> ${p.symbolB}   (${p.fileA} / ${p.fileB})`);

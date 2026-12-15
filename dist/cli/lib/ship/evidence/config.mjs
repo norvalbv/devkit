@@ -20,19 +20,36 @@ const evidenceSchema = z.strictObject({
         .default([]),
     timeoutSeconds: z.number().int().positive().max(3600).default(120),
 });
-const configSchema = z.looseObject({ evidence: evidenceSchema.optional() });
-/** The validated `evidence` entry, or null when the repository has not configured one. */
-export function readEvidenceConfig(root) {
+/** `prClaims.require`: a PR body must state its changes as claims, or ship refuses it. */
+const claimsSchema = z.strictObject({ require: z.boolean().default(false) });
+const evidenceFile = z.looseObject({ evidence: evidenceSchema.optional() });
+const claimsFile = z.looseObject({ prClaims: claimsSchema.optional() });
+/** One key of guard.config.json, validated alone: a mistake in another key never fails this one. */
+function readConfig(root, schema) {
     const file = join(root, 'guard.config.json');
     if (!existsSync(file))
         return null;
-    const parsed = configSchema.safeParse(parseJsonObject(readFileSync(file, 'utf8'), 'guard.config.json'));
+    const parsed = schema.safeParse(parseJsonObject(readFileSync(file, 'utf8'), 'guard.config.json'));
     if (!parsed.success) {
         const issue = parsed.error.issues[0];
         const where = issue?.path.length ? `.${issue.path.join('.')}` : '';
-        throw new Error(`guard.config.json${where}: ${issue?.message ?? 'invalid evidence entry'}`);
+        throw new Error(`guard.config.json${where}: ${issue?.message ?? 'invalid entry'}`);
     }
-    return parsed.data.evidence ?? null;
+    return parsed.data;
+}
+/** The validated `evidence` entry, or null when the repository has not configured one. */
+export function readEvidenceConfig(root) {
+    return readConfig(root, evidenceFile)?.evidence ?? null;
+}
+/** `prClaims`: claims are checked whenever a body has one, required only here. An unreadable config
+ * requires nothing and says why, leaving its refusal to the ship's own config gates. */
+export function readClaimsConfig(root) {
+    try {
+        return { require: readConfig(root, claimsFile)?.prClaims?.require ?? false, problem: null };
+    }
+    catch (error) {
+        return { require: false, problem: error instanceof Error ? error.message : String(error) };
+    }
 }
 /** The argv with `{files}` spread into the test paths and `{report}` naming the report file. */
 export function expandCommand(command, files, report) {

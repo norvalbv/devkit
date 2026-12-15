@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { isJsonObject, isJsonString, parseJson, } from '../../comment-firewall/types.mjs';
 import { withoutGitEnv } from '../judge-isolation.mjs';
+import { codebaseRemedy } from './registration-remedy.mjs';
 const BASELINE_SERVER_NAMES = ['codebase', 'context7', 'autonomous_bugs'];
 // Claude Code matches server-wide MCP permissions with the explicit `__*` suffix.
 // A bare `mcp__<server>` is an exact tool name, not a namespace grant.
@@ -171,16 +172,17 @@ function resolveJudgeMcp(serverNames, options) {
             missing: [...serverNames],
             warnKey: `registry-json:${registryPath}`,
         };
-    const servers = serverNames.length === 0
-        ? {}
-        : selectedServers(registry, serverNames, projectCandidates(options.cwd, env, options.projectRoots));
+    const roots = projectCandidates(options.cwd, env, options.projectRoots);
+    const servers = serverNames.length === 0 ? {} : selectedServers(registry, serverNames, roots);
     const missing = serverNames.filter((name) => !Object.hasOwn(servers, name));
+    const root = roots.at(-1) ?? options.cwd;
     return {
         kind: 'resolved',
         registryPath,
         servers,
         missing,
-        warnKey: `missing:${registryPath}:${missing.join(',')}`,
+        warnKey: `missing:${registryPath}:${root}:${missing.join(',')}`,
+        root,
     };
 }
 /** Which of a profile's servers a judge spawned now would run without (sc-2837). */
@@ -200,10 +202,10 @@ function missingReason(resolution) {
 }
 /** How to restore a verdict-bearing server a readable registry lacks; empty otherwise. */
 function registryRemedy(resolution) {
-    const lost = verdictBearingMissing(resolution).join(', ');
-    if (resolution.kind !== 'resolved' || !lost)
+    const { kind, registryPath, root } = resolution;
+    if (kind !== 'resolved' || !root || verdictBearingMissing(resolution).length === 0)
         return '';
-    return ` — to restore it, add or re-enable the \`${lost}\` MCP server for this project in ${resolution.registryPath}, or point ${REGISTRY_ENV} at a registry that defines it`;
+    return ` — to restore it, ${codebaseRemedy(root, registryPath)}, or point ${REGISTRY_ENV} at a registry that defines it`;
 }
 /** One-line cause a DEGRADED reviewer verdict carries, or undefined when nothing verdict-bearing is
  * missing. */
