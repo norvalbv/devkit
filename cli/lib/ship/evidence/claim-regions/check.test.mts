@@ -167,6 +167,11 @@ describe('shownProblems', () => {
     expect(pathList(['a\u007fb\u009bc', 'x\u202eexe.txt', 'p\u2028q\u{e0041}'])).toBe(
       '`a\\u007fb\\u009bc`, `x\\u202eexe.txt`, `p\\u2028q\\u{e0041}`',
     );
+    // A name that spells an escape itself never prints like the character it names.
+    expect([pathList(['a\\u0007b']), pathList(['a\u0007b'])]).toEqual([
+      '`a\\\\u0007b`',
+      '`a\\u0007b`',
+    ]);
   });
 
   it('leaves a claim with no Shown: line alone', () => {

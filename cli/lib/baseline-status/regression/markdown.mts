@@ -26,6 +26,7 @@ export function codeSpan(text: string): string {
 }
 
 const SPELLED = new Map([
+  ['\\', '\\\\'],
   ['\n', '\\n'],
   ['\r', '\\r'],
   ['\t', '\\t'],
@@ -40,10 +41,11 @@ export function escapeUnsafe(char: string): string {
 }
 
 /** A file path as one code span that prints as itself: every control, format (a bidi override, a
- * zero-width space) and line or paragraph separator spelled out, and a comment opener broken. */
+ * zero-width space) and line or paragraph separator spelled out, a backslash doubled so no name
+ * reads as an escape, and a comment opener broken. */
 export function pathSpan(path: string): string {
   const spelled = path.replace(
-    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    /[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
     (char) => SPELLED.get(char) ?? escapeUnsafe(char),
   );
   return codeSpan(spelled.replaceAll('<!--', '<\u200b!--'));
