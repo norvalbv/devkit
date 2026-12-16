@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { resolveGuardConfig } from '../../../../gate-engine/config.mts';
 import { uiPathReason } from '../../../../gate-engine/ui-evidence/check.mts';
 import { isImageFile } from '../../baseline-status/regression/artifacts.mts';
+import { pathSpan } from '../../baseline-status/regression/markdown.mts';
 import { digest, sha256 } from '../../fs-helpers.mts';
 import { readMachineConfig } from '../../machine/config.mts';
 import { type EvidenceEntry, evidenceDir, readManifest } from '../../machine/manifest.mts';
@@ -129,16 +130,19 @@ export function drifted(
   return out.status === 0 ? out.stdout.split('\0').filter(Boolean) : null;
 }
 
-const listed = (paths: string[]): string =>
-  `${paths
-    .slice(0, 3)
-    .map((path) => `\`${path}\``)
-    .join(', ')}${paths.length > 3 ? ` +${paths.length - 3} more` : ''}`;
+/** Up to three paths as code spans that print as themselves (`pathSpan`), the rest counted. */
+export function pathList(paths: readonly string[]): string {
+  const more = paths.length - 3;
+  return `${paths.slice(0, 3).map(pathSpan).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
 
+/** Why a capture is not this PR's, or null when it is: it ran other code (a Stale still), or its
+ * recorded tree is missing or unreadable, so no one can say what it ran. */
 function driftNote(off: string[] | null): string | null {
-  if (off === null) return `${RAN_OTHER_CODE}; rerun \`devkit machine run\``;
+  if (off === null)
+    return 'it recorded no tree of the code it ran, or one this repository cannot read; rerun `devkit machine run`';
   if (off.length === 0) return null;
-  return `${RAN_OTHER_CODE} at ${listed(off)}; bring those to the PR head, then rerun the flow`;
+  return `${RAN_OTHER_CODE} at ${pathList(off)}; bring those to the PR head, then rerun the flow`;
 }
 
 /** A manifest is a local file anyone can edit: only a plain file name inside the evidence dir, and a
@@ -162,6 +166,7 @@ function eligibility(
       return 'its file changed or went missing after it was captured; rerun the flow';
     const elsewhere = uploads[entry.sha256];
     if (elsewhere && elsewhere !== pr) return `it is already attached to ${elsewhere}`;
+    if (paths.length === 0) return 'this PR changes no files, so no capture can show what it ships';
     if (!ran.has(entry.tree))
       ran.set(entry.tree, driftNote(drifted(root, entry.tree, head, paths)));
     return ran.get(entry.tree) ?? null;

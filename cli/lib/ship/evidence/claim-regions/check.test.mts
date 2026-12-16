@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type EvidenceEntry, evidenceDir, workingTree } from '../../../machine/manifest.mts';
+import { pathList } from '../publish-media.mts';
 import { shownProblems } from './check.mts';
 
 const roots: string[] = [];
@@ -58,6 +59,16 @@ function captured(root: string, tree: string | null, claims: string[]): void {
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ entries: [entry] }));
 }
 
+/** Ship's reconcile manifest, as a --pr ship to `feat` records it: `path` sent holding `text`. */
+function shippedEarlier(root: string, path: string, text: string): void {
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: text });
+  mkdirSync(join(root, '.devkit'), { recursive: true });
+  const paths = [{ path, blobSha: blob.toString().trim(), op: 'add' }];
+  const feat = { repo: 'o/r', baseRef: 'main', paths };
+  const manifest = { version: 1, branches: { feat } };
+  writeFileSync(join(root, '.devkit', 'reconcile-manifest.json'), JSON.stringify(manifest));
+}
+
 describe('shownProblems', () => {
   it('passes a Shown: claim whose tagged capture ran exactly what this ship sends', () => {
     const { root, tree } = repo();
@@ -70,7 +81,7 @@ describe('shownProblems', () => {
     captured(root, tree, ['C1']);
     writeFileSync(join(root, 'src', 'page.tsx'), 'export const Page = () => "tile";\n');
     expect(shownProblems(BODY, root, ['src/page.tsx'])).toEqual([
-      "C1's QA capture (logo) ran code that differs from what this ship sends at src/page.tsx: re-run `devkit machine run` for it after your last edit",
+      "C1's QA capture (logo) ran code that differs from what this ship sends at `src/page.tsx`: re-run `devkit machine run` for it after your last edit",
     ]);
   });
 
@@ -79,7 +90,9 @@ describe('shownProblems', () => {
     captured(root, tree, ['C1']);
     writeFileSync(join(root, 'README.md'), 'docs, edited\n');
     expect(shownProblems(BODY, root, ['src/page.tsx'])).toEqual([]);
-    expect(shownProblems(BODY, root, ['src/page.tsx', 'README.md'])[0]).toMatch(/ at README\.md:/);
+    expect(shownProblems(BODY, root, ['src/page.tsx', 'README.md'])[0]).toMatch(
+      / at `README\.md`:/,
+    );
   });
 
   it('says how to tag a capture when none is tagged with the claim', () => {
@@ -112,36 +125,18 @@ describe('shownProblems', () => {
     captured(root, workingTree(root) ?? '', ['C1']);
     writeFileSync(join(root, 'gen.ts'), 'export const generated = 1;\n');
     expect(shownProblems(BODY, root, ['src/page.tsx', 'gen.ts'])).toEqual([
-      'C1 says Shown: but git ignores gen.ts, which this ship sends, so no QA capture can record what ran there: say Not checked: instead',
+      'C1 says Shown: but git ignores `gen.ts`, which this ship sends, so no QA capture can record what ran there: say Not checked: instead',
     ]);
   });
 
   it("holds a --pr append's earlier paths to the blob its PR already holds", () => {
     const { root } = repo();
-    const blob = (text: string) =>
-      execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: text })
-        .toString()
-        .trim();
     writeFileSync(join(root, 'lib.ts'), 'export const v = 0;\n');
     captured(root, workingTree(root) ?? '', ['C1']);
     // The PR's first commit sent lib.ts at v1, after the capture ran v0; this append sends page.tsx.
-    mkdirSync(join(root, '.devkit'), { recursive: true });
-    const record = (sent: string) =>
-      writeFileSync(
-        join(root, '.devkit', 'reconcile-manifest.json'),
-        JSON.stringify({
-          version: 1,
-          branches: {
-            feat: {
-              repo: 'o/r',
-              baseRef: 'main',
-              paths: [{ path: 'lib.ts', blobSha: blob(sent), op: 'add' }],
-            },
-          },
-        }),
-      );
+    const record = (sent: string) => shippedEarlier(root, 'lib.ts', sent);
     record('export const v = 1;\n');
-    expect(shownProblems(BODY, root, ['src/page.tsx'], 'feat')[0]).toMatch(/ at lib\.ts: re-run/);
+    expect(shownProblems(BODY, root, ['src/page.tsx'], 'feat')[0]).toMatch(/ at `lib\.ts`: re-run/);
     expect(shownProblems(BODY, root, ['src/page.tsx'])).toEqual([]);
     record('export const v = 0;\n');
     expect(shownProblems(BODY, root, ['src/page.tsx'], 'feat')).toEqual([]);
@@ -149,6 +144,34 @@ describe('shownProblems', () => {
     writeFileSync(join(root, 'lib.ts'), 'export const v = 2;\n');
     captured(root, workingTree(root) ?? '', ['C1']);
     expect(shownProblems(BODY, root, ['./lib.ts'], 'feat')).toEqual([]);
+  });
+
+  it('compares an earlier path whose name holds a newline, and spells the name out', () => {
+    const { root } = repo();
+    const name = 'odd\nname.ts';
+    writeFileSync(join(root, name), 'v0\n');
+    captured(root, workingTree(root) ?? '', ['C1']);
+    shippedEarlier(root, name, 'v0\n');
+    expect(shownProblems(BODY, root, ['src/page.tsx'], 'feat')).toEqual([]);
+    shippedEarlier(root, name, 'v1\n');
+    expect(shownProblems(BODY, root, ['src/page.tsx'], 'feat')[0]).toContain(
+      ' at `odd\\nname.ts`: re-run',
+    );
+  });
+
+  it('prints any path as one code span that cannot end a line or open a comment', () => {
+    expect(pathList(['a\tb', '<!-- devkit:x', 'c`d', 'e', 'f'])).toBe(
+      '`a\\tb`, `<\u200b!-- devkit:x`, ``c`d`` and 2 more',
+    );
+    // DEL, a C1 control (a terminal's CSI), a bidi override and a line separator are spelled out too.
+    expect(pathList(['a\u007fb\u009bc', 'x\u202eexe.txt', 'p\u2028q\u{e0041}'])).toBe(
+      '`a\\u007fb\\u009bc`, `x\\u202eexe.txt`, `p\\u2028q\\u{e0041}`',
+    );
+    // A name that spells an escape itself never prints like the character it names.
+    expect([pathList(['a\\u0007b']), pathList(['a\u0007b'])]).toEqual([
+      '`a\\\\u0007b`',
+      '`a\\u0007b`',
+    ]);
   });
 
   it('leaves a claim with no Shown: line alone', () => {
