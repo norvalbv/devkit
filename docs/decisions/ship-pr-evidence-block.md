@@ -114,3 +114,4 @@ created: 2026-10-10
 **Scope:** cli/lib/ship/evidence/**,cli/lib/ship/publish-evidence.sh,cli/lib/ship/read-stdin-body.sh,cli/commands/pr/pr-body.mts
 **Source:** collab
 **Evidence-change:** The owner asked for a way to force an agent to re-record a claim's QA capture once the code it showed changes, and chose to hold the capture to every briefed path.
+- 2026-12-16 — Renders hand-off sweep. Each hand-off, which runs under its PR's evidence lock, first removes the hand-offs no renders step will read: the same PR's for other heads, which a capture of this head supersedes and whose publisher the lock keeps out, and any left a week or more ago by a renders step that timed out on the lock or a ship that was killed. It acts only inside a renders directory this user owns that no one else can write into, and never follows a symlink. Before, an abandoned hand-off stayed under the git dir until a capture at that same head ran again, which a moved PR never does.

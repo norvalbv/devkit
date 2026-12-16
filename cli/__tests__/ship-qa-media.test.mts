@@ -11,6 +11,7 @@ import {
   rmSync,
   symlinkSync,
   truncateSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -576,5 +577,27 @@ describe('ship uploads the claim renders its red and green runs wrote', () => {
     handOffRenders(join(root, 'evidence'), many);
     publishRenders({ repo: 'o/r', pr: '7', head, handoff: many });
     expect(read().body).toContain('- … and 4 more not listed');
+  });
+
+  it("removes the hand-offs no renders step will read: its PR's other heads, and any a week old", () => {
+    const renders = mkdtempSync(join(tmpdir(), 'renders-'));
+    temps.push(renders);
+    chmodSync(renders, 0o700);
+    const dir = (name: string, days = 0) => {
+      mkdirSync(join(renders, name, 'green'), { recursive: true });
+      const when = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+      utimesSync(join(renders, name), when, when);
+      return name;
+    };
+    const older = dir(`o--r-7-${'b'.repeat(12)}`);
+    const otherPr = dir(`o--r-70-${'b'.repeat(12)}`);
+    const abandoned = dir(`o--r-8-${'c'.repeat(12)}`, 8);
+    symlinkSync(join(renders, otherPr), join(renders, `o--r-7-${'d'.repeat(12)}`));
+    handOffRenders(join(renders, 'no-evidence'), join(renders, `o--r-7-${'a'.repeat(12)}`));
+    const left = [older, otherPr, abandoned, `o--r-7-${'d'.repeat(12)}`].map((name) =>
+      existsSync(join(renders, name)),
+    );
+    // This PR's older head and the week-old hand-off go; another PR's, and a symlink, stay.
+    expect(left).toEqual([false, true, false, true]);
   });
 });

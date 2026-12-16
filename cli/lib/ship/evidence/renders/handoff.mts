@@ -11,7 +11,7 @@ import {
   truncateSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { artifactsDir } from '../../../baseline-status/regression/artifacts.mts';
 import { NEAR_RENDER, RENDER_FILE, TEXT_CAP, TEXT_FILE } from '../media.mts';
 
@@ -49,9 +49,30 @@ export function ownDir(dir: string): boolean {
   return (uid === undefined || stat.uid === uid) && (stat.mode & 0o022) === 0;
 }
 
+/** A hand-off this old was left by a renders step that never read it (it timed out waiting for the
+ * PR's lock, or ship was killed), so the next hand-off in this repository removes it. */
+const ABANDONED_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Remove the hand-offs no renders step will read: this PR's for other heads, which a capture of
+ * this head supersedes (the caller holds this PR's lock), and any left a week or more ago. */
+function sweep(handoff: string): void {
+  const parent = dirname(handoff);
+  if (!ownDir(parent)) return;
+  const own = basename(handoff);
+  const pr = own.slice(0, -12);
+  for (const name of readdirSync(parent)) {
+    const path = join(parent, name);
+    if (name === own || !plainEntry(path, 'dir')) continue;
+    const superseded = name.startsWith(pr) && /^[0-9a-f]{12}$/.test(name.slice(pr.length));
+    if (superseded || Date.now() - lstatSync(path).mtimeMs >= ABANDONED_MS)
+      rmSync(path, { recursive: true, force: true });
+  }
+}
+
 /** Copy each run's claim-named images out of a capture's evidence dir, which ship deletes. A
  * symlink is never followed: only a file the run wrote itself can be uploaded. */
 export function handOffRenders(evidenceDir: string, handoff: string): number {
+  sweep(handoff);
   rmSync(handoff, { recursive: true, force: true });
   let copied = 0;
   for (const run of ['red', 'green']) {
