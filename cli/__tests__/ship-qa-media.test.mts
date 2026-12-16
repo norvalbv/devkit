@@ -263,6 +263,18 @@ describe('ship attaches the QA capture to the PR', () => {
     expect(read().body).not.toContain('**Stale**');
   });
 
+  it('never attaches a capture to a PR that changes no files, and says why', () => {
+    const { root, head, read } = shipped();
+    const state = z.string().parse(process.env.FAKE_GH_STATE);
+    writeFileSync(state, JSON.stringify({ ...read(), base: head }));
+    captured(root, '1'.repeat(40));
+    publishMedia(args(root, head));
+    expect(read().attachCalls).toBe(0);
+    expect(read().body).toContain(
+      '`click`: not uploaded, this PR changes no files, so no capture can show what it ships',
+    );
+  });
+
   it('does not attach a capture already attached to another PR', () => {
     const { root, head, read } = shipped();
     captured(root, git(root, ['rev-parse', 'HEAD^{tree}']));

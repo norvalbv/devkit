@@ -25,6 +25,30 @@ export function codeSpan(text: string): string {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
+const SPELLED = new Map([
+  ['\n', '\\n'],
+  ['\r', '\\r'],
+  ['\t', '\\t'],
+]);
+
+/** A character as an escape that reads back as exactly it: `\uXXXX`, or `\u{X…}` past U+FFFF. */
+export function escapeUnsafe(char: string): string {
+  const point = char.codePointAt(0) ?? 0;
+  return point > 0xffff
+    ? `\\u{${point.toString(16)}}`
+    : `\\u${point.toString(16).padStart(4, '0')}`;
+}
+
+/** A file path as one code span that prints as itself: every control, format (a bidi override, a
+ * zero-width space) and line or paragraph separator spelled out, and a comment opener broken. */
+export function pathSpan(path: string): string {
+  const spelled = path.replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    (char) => SPELLED.get(char) ?? escapeUnsafe(char),
+  );
+  return codeSpan(spelled.replaceAll('<!--', '<\u200b!--'));
+}
+
 export const inlineJson = (value: string): string =>
   codeSpan(JSON.stringify(stripVTControlCharacters(value)));
 

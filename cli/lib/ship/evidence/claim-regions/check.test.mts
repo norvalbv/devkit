@@ -163,6 +163,10 @@ describe('shownProblems', () => {
     expect(pathList(['a\tb', '<!-- devkit:x', 'c`d', 'e', 'f'])).toBe(
       '`a\\tb`, `<\u200b!-- devkit:x`, ``c`d`` and 2 more',
     );
+    // DEL, a C1 control (a terminal's CSI), a bidi override and a line separator are spelled out too.
+    expect(pathList(['a\u007fb\u009bc', 'x\u202eexe.txt', 'p\u2028q\u{e0041}'])).toBe(
+      '`a\\u007fb\\u009bc`, `x\\u202eexe.txt`, `p\\u2028q\\u{e0041}`',
+    );
   });
 
   it('leaves a claim with no Shown: line alone', () => {

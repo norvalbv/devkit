@@ -9,6 +9,7 @@ import {
 } from '../../../../skills/_devkit/review-roots.mjs';
 import { z } from 'zod';
 import { isDevkitRepo } from '../../husky/self-host.mts';
+import { escapeUnsafe } from '../../baseline-status/regression/markdown.mts';
 
 export interface GeneratedEntry {
   glob: string;
@@ -130,10 +131,6 @@ export function classifyGenerated(
 }
 
 /** A path that could break a line or read ambiguously is JSON-quoted; ordinary paths stay bare. */
-const escapeUnsafe = (ch: string): string => {
-  const cp = ch.codePointAt(0) ?? 0;
-  return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`;
-};
 const shown = (path: string): string =>
   NEEDS_QUOTING.test(path) || UNSAFE_CHAR.test(path)
     ? JSON.stringify(path).replace(UNSAFE_CHARS, escapeUnsafe)

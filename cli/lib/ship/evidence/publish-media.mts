@@ -18,7 +18,7 @@ import { z } from 'zod';
 import { resolveGuardConfig } from '../../../../gate-engine/config.mts';
 import { uiPathReason } from '../../../../gate-engine/ui-evidence/check.mts';
 import { isImageFile } from '../../baseline-status/regression/artifacts.mts';
-import { codeSpan } from '../../baseline-status/regression/markdown.mts';
+import { pathSpan } from '../../baseline-status/regression/markdown.mts';
 import { digest, sha256 } from '../../fs-helpers.mts';
 import { readMachineConfig } from '../../machine/config.mts';
 import { type EvidenceEntry, evidenceDir, readManifest } from '../../machine/manifest.mts';
@@ -130,17 +130,10 @@ export function drifted(
   return out.status === 0 ? out.stdout.split('\0').filter(Boolean) : null;
 }
 
-/** Up to three paths as code spans, the rest counted: a control character is spelled out and a
- * comment opener broken, so no path can end a line, a section or a marker it is printed in. */
+/** Up to three paths as code spans that print as themselves (`pathSpan`), the rest counted. */
 export function pathList(paths: readonly string[]): string {
-  const span = (path: string) =>
-    codeSpan(
-      path
-        .replace(/\p{Cc}/gu, (char) => JSON.stringify(char).slice(1, -1))
-        .replaceAll('<!--', '<\u200b!--'),
-    );
   const more = paths.length - 3;
-  return `${paths.slice(0, 3).map(span).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  return `${paths.slice(0, 3).map(pathSpan).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }
 
 /** Why a capture is not this PR's, or null when it is: it ran other code (a Stale still), or its
@@ -173,6 +166,7 @@ function eligibility(
       return 'its file changed or went missing after it was captured; rerun the flow';
     const elsewhere = uploads[entry.sha256];
     if (elsewhere && elsewhere !== pr) return `it is already attached to ${elsewhere}`;
+    if (paths.length === 0) return 'this PR changes no files, so no capture can show what it ships';
     if (!ran.has(entry.tree))
       ran.set(entry.tree, driftNote(drifted(root, entry.tree, head, paths)));
     return ran.get(entry.tree) ?? null;
