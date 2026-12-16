@@ -232,6 +232,16 @@ describe('refreshClaims', () => {
     expect(callerText(body).trimEnd()).toBe(callerText(shipped()).trimEnd());
   });
 
+  it('keeps a code span raw in the claims table, escaping a tag only outside one', () => {
+    const odd = BODY.replace(
+      'Not checked: no visible change',
+      'Not checked: `Map<K, V>` keeps its shape <b>',
+    );
+    expect(refreshClaims(shipped(odd), HEAD)).toContain(
+      '| not checked: `Map<K, V>` keeps its shape &lt;b> |',
+    );
+  });
+
   it('leads each region with a verdict line and keeps the tests behind it collapsed', () => {
     const body = refreshClaims(shipped(), HEAD);
     const c1 = body.slice(

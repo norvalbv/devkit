@@ -137,7 +137,7 @@ function shipped(attach = true) {
  * flows already recorded, and `claims` tags its still as step 1 showing them. */
 function captured(
   root: string,
-  tree: string,
+  tree: string | null,
   flow = 'click',
   passed = true,
   keep = false,
@@ -246,6 +246,21 @@ describe('ship attaches the QA capture to the PR', () => {
     publishMedia(args(root, head));
     expect(read().attachCalls).toBe(1);
     expect(read().body).toContain(stale);
+  });
+
+  it('says a still whose capture recorded no tree is not shown, never that it ran older code', () => {
+    const { root, head, read } = shipped();
+    const state = z.string().parse(process.env.FAKE_GH_STATE);
+    writeFileSync(
+      state,
+      JSON.stringify({ ...read(), body: '### C1 · The page says after\nShown: QA step 1\n' }),
+    );
+    captured(root, null, 'old', true, false, ['C1']);
+    publishMedia(args(root, head));
+    expect(read().body).toContain(
+      '> ⚠️ **Not shown** · old step 1 is not in the PR: it recorded no tree of the code it ran, or one this repository cannot read',
+    );
+    expect(read().body).not.toContain('**Stale**');
   });
 
   it('does not attach a capture already attached to another PR', () => {

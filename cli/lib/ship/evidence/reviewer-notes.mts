@@ -75,11 +75,11 @@ function place(note: Note): Placed {
 }
 
 /** `<` escaped in prose so no tag opens, but raw in code, where an entity would print literally. */
-const markdown = (text: string): string =>
+export const escapeTags = (text: string): string =>
   outsideCode(text, (prose) => prose.replaceAll('<', '&lt;'));
 
 const said = (p: Placed): string =>
-  `${markdown(p.finding)} · <sub>${plain(p.note.reviewer.replace(/-reviewer\b/, ''))}</sub>`;
+  `${escapeTags(p.finding)} · <sub>${plain(p.note.reviewer.replace(/-reviewer\b/, ''))}</sub>`;
 
 /** `L12` or `L12-14`, linked to the reviewed commit when the path is the repository's own. */
 function where(repo: string, p: Placed): string {

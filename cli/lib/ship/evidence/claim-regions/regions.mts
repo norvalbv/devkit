@@ -31,6 +31,7 @@ import {
   type TextRender,
   textState,
 } from '../media.mts';
+import { escapeTags } from '../reviewer-notes.mts';
 
 interface ClaimData {
   head: string | null;
@@ -343,9 +344,8 @@ function region(claim: Claim, verdicts: Verdict[], compact: boolean): string | n
   ].join('\n');
 }
 
-/** A table cell of caller or devkit text: no column break, no tag. */
-const cell = (text: string): string =>
-  text.replace(/\s+/g, ' ').replaceAll('|', '\\|').replaceAll('<', '&lt;');
+/** A table cell of caller or devkit text: no column break, and no tag outside a code span. */
+const cell = (text: string): string => escapeTags(text.replace(/\s+/g, ' ').replaceAll('|', '\\|'));
 
 /** One row per claim: its first verdict's glyph, the claim, and what devkit found for it. */
 function summary(claims: readonly Claim[], verdicts: readonly Verdict[][]): string {

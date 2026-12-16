@@ -13,13 +13,7 @@ import { errorMessage } from '../../review/shared/common.mts';
 import { withoutClaimRegions } from '../block.mts';
 import { claimProblems, hasLine, parseClaims } from '../claims.mts';
 import { readClaimsConfig } from '../config.mts';
-import { drifted, SAFE_TREE } from '../publish-media.mts';
-
-const SHOWN_PATHS = 3;
-const OBJECT_ID = /^[0-9a-f]{40,64}$/;
-
-const listed = (paths: readonly string[]): string =>
-  `${paths.slice(0, SHOWN_PATHS).join(', ')}${paths.length > SHOWN_PATHS ? ` and ${paths.length - SHOWN_PATHS} more` : ''}`;
+import { drifted, pathList, SAFE_TREE } from '../publish-media.mts';
 
 /** The paths git ignores and does not track (a capture's tree never records them, ship sends them),
  * or null when git cannot say. */
@@ -42,22 +36,20 @@ function shippedBefore(
   return new Map(earlier.map((p) => [p.path, p.op === 'delete' ? null : p.blobSha]));
 }
 
-/** Each path's blob in `tree` (null: absent, or a name with a newline, which the batch cannot ask
- * for and so never matches a blob), in one git call, or null when git cannot say. */
+/** Each path's object in `tree` (null: absent), from one NUL-separated listing, so any file name,
+ * a newline in it included, is asked for as itself; null when git cannot say. */
 function blobsAt(root: string, tree: string, paths: readonly string[]): (string | null)[] | null {
-  const asked = paths.filter((path) => !path.includes('\n'));
-  const input = asked.map((path) => `${tree}:${path}\n`).join('');
-  const out = spawnSync('git', ['cat-file', '--batch-check=%(objectname)'], {
-    cwd: root,
-    input,
-    encoding: 'utf8',
-  });
+  const specs = paths.map((path) => `:(literal)${path}`);
+  const args = ['ls-tree', '-r', '-z', '--full-tree', tree, '--', ...specs];
+  const out = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
   if (out.status !== 0) return null;
-  const lines = out.stdout.split('\n');
-  const blob = new Map(
-    asked.map((path, at) => [path, OBJECT_ID.test(lines[at] ?? '') ? lines[at] : null]),
-  );
-  return paths.map((path) => blob.get(path) ?? null);
+  // Each record is `<mode> <type> <object>\t<path>`; the path may hold anything but NUL.
+  const found = new Map<string, string>();
+  for (const record of out.stdout.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab > 0) found.set(record.slice(tab + 1), record.slice(0, tab).split(' ')[2] ?? '');
+  }
+  return paths.map((path) => found.get(path) ?? null);
 }
 
 /** Where a capture differs from what this ship sends: briefed paths from the working tree `current`,
@@ -119,7 +111,7 @@ export function shownProblems(
       ];
     if (unseen.length)
       return [
-        `${claim.id} says Shown: but git ignores ${listed(unseen)}, which this ship sends, so no QA capture can record what ran there: say Not checked: instead`,
+        `${claim.id} says Shown: but git ignores ${pathList(unseen)}, which this ship sends, so no QA capture can record what ran there: say Not checked: instead`,
       ];
     if (current === null) return [];
     // One comparison per recorded tree, however many claims or stills share it.
@@ -140,7 +132,7 @@ export function shownProblems(
         : 'recorded a tree of the code it ran that this repository cannot read (pruned, or from another clone)';
     return [
       at.length
-        ? `${claim.id}'s QA capture (${flows}) ran code that differs from what this ship sends at ${listed(at)}: re-run \`devkit machine run\` for it after your last edit`
+        ? `${claim.id}'s QA capture (${flows}) ran code that differs from what this ship sends at ${pathList(at)}: re-run \`devkit machine run\` for it after your last edit`
         : `${claim.id}'s QA capture (${flows}) ${unread}, so it cannot be matched to this ship: re-run \`devkit machine run\` for it`,
     ];
   });
