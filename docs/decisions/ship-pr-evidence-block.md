@@ -114,3 +114,15 @@ created: 2026-10-10
 **Scope:** cli/lib/ship/evidence/**,cli/lib/ship/publish-evidence.sh,cli/lib/ship/read-stdin-body.sh,cli/commands/pr/pr-body.mts
 **Source:** collab
 **Evidence-change:** The owner asked for a way to force an agent to re-record a claim's QA capture once the code it showed changes, and chose to hold the capture to every briefed path.
+
+## Target · 2026-12-21 — A QA flow is recorded once
+
+**Context:** A test edit, a docs edit or a gate-driven refactor after the recording refused the ship and forced another run, round after round. Nothing stopped an agent repeating a flow that had already passed.
+**Ruling:** A QA flow is recorded once; a later edit marks the recording as older instead of forcing another. devkit machine run does nothing and exits 0 while the worktree holds a passing capture of that flow and no file the app runs has changed since; an edited flow may run again only when it names a claim no still is tagged with or its video was too big to attach. It refuses, exit 1, to repeat a failed flow until the flow script or a file the app runs changes. Files the app does not run are test files, the repository's evidence.supportPaths, .md files and git-ignored paths. Ship refuses a Shown: claim only when no passing capture is tagged with it. A passing capture of older code is attached and marked, in the QA section and under its claim, as recorded before later edits, naming the changed files. An older recording is never presented as current. This replaces the 2026-12-14 rule that Shown: needs a capture of exactly the shipped code, and the 2026-11-18 rule that a capture of other code is never attached. The rest of the 2026-12-14 ruling stands.
+**Consequences:**
+- Positive: A flow is recorded once, after the last gate fix, and a reviewer can always tell an older recording from a current one.
+- Negative: A PR can ship a picture of code it has since changed, so the reviewer must read the mark. A flow that failed because the app had crashed is refused until the flow or the app changes. Rejected: narrowing the refusal to UI paths, because a refactor of a UI file still forces a run; leaving older captures out, because agents record again to get them back; and attaching them unmarked.
+**Vision-fit:** A gate must not cost its consumer more than it protects.
+**Scope:** cli/lib/machine/**,cli/commands/machine/**,cli/lib/ship/evidence/**,cli/lib/ship/publish-evidence.sh,cli/lib/ship/read-stdin-body.sh,cli/commands/pr/pr-body.mts
+**Source:** manual
+**Evidence-change:** The owner measured the cost of the 2026-12-14 rule that a capture must match every briefed path: over 14 days, 44 recorded flows were run at least 156 times, 24 of them three times or more. That entry named this trigger itself. The owner's rule on 2026-12-21: it should only run once unless the feature changes.

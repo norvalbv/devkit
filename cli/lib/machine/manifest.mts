@@ -32,6 +32,10 @@ const entrySchema = z.strictObject({
   sha256: z.string(),
   bytes: z.number().int().nonnegative(),
   capturedAt: z.string(),
+  /** The flow script's sha256; absent when the run failed for want of something other than an edit. */
+  script: z.string().optional(),
+  /** Why the run failed. */
+  error: z.string().optional(),
   /** Absent on a video, a `shot()` still, and every still recorded before steps were kept. */
   step: stepSchema.optional(),
 });
@@ -78,7 +82,7 @@ export function recordFlow(
   dir: string,
   flow: string,
   files: CapturedFile[],
-  facts: Provenance & { passed: boolean },
+  facts: RunFacts,
 ): EvidenceEntry[] {
   mkdirSync(dir, { recursive: true });
   return withManifestLock(dir, () => {
@@ -125,6 +129,9 @@ export interface Provenance {
   tree: string | null;
 }
 
+/** What every entry of one run shares. */
+type RunFacts = Provenance & Pick<EvidenceEntry, 'passed' | 'script' | 'error'>;
+
 export function provenance(root: string): Provenance {
   return {
     sourceHead: gitText(root, ['rev-parse', 'HEAD']),
@@ -137,12 +144,7 @@ export function provenance(root: string): Provenance {
 export function entryFor(
   dir: string,
   file: string,
-  facts: Provenance & {
-    kind: EvidenceEntry['kind'];
-    flow: string;
-    passed: boolean;
-    step?: StepFacts;
-  },
+  facts: RunFacts & Pick<EvidenceEntry, 'kind' | 'flow' | 'step'>,
 ): EvidenceEntry {
   const bytes = readFileSync(join(dir, file));
   return {

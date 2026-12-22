@@ -474,7 +474,12 @@ export function resolveFromCwd(
   return isAbsolute(raw) ? raw : resolve(cfg.cwd, raw);
 }
 
-export { TEST_INFIX, JS_TS_SOURCE_RE, sourceMatchers } from './config-source-matchers.mts';
+export {
+  TEST_INFIX,
+  JS_TS_SOURCE_RE,
+  isTestPath,
+  sourceMatchers,
+} from './config-source-matchers.mts';
 
 /**
  * A structure tree's effective source extensions: its own `sourceExtensions` override, else the

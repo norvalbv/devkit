@@ -222,30 +222,64 @@ describe('ship attaches the QA capture to the PR', () => {
     expect(read().body).toContain('upload failed on an earlier ship and is never retried');
   });
 
-  it('leaves out a capture that ran different code than the PR ships, and says so', () => {
-    const { root, head, read } = shipped();
-    captured(root, git(root, ['rev-parse', 'HEAD~1^{tree}']));
-    publishMedia(args(root, head));
-    expect(read().attachCalls).toBe(0);
-    expect(read().body).toContain(
-      '`click`: not uploaded, it ran different code than this PR ships at `src/page.html`',
-    );
-  });
-
-  it('says under the claim that a still ran older code, alone and beside a fresh upload', () => {
+  it('attaches a capture older than the code the PR ships, naming where, in its claim too', () => {
     const { root, head, read } = shipped();
     const state = z.string().parse(process.env.FAKE_GH_STATE);
     const body = '### C1 · The page says after\nShown: QA step 1\n';
     writeFileSync(state, JSON.stringify({ ...read(), body }));
-    captured(root, git(root, ['rev-parse', 'HEAD~1^{tree}']), 'old', true, false, ['C1']);
-    publishMedia(args(root, head));
-    const stale = '> ⚠️ **Stale** · old step 1 ran code this PR has since changed: re-run the flow';
-    expect(read().body).toContain(stale);
-    // The upload path settles the body from GitHub's copy: the stale still is said there too.
-    captured(root, git(root, ['rev-parse', 'HEAD^{tree}']), 'new', true, true);
+    captured(root, git(root, ['rev-parse', 'HEAD~1^{tree}']), 'click', true, false, ['C1']);
     publishMedia(args(root, head));
     expect(read().attachCalls).toBe(1);
-    expect(read().body).toContain(stale);
+    expect(read().body).toContain('**click** · recorded before later edits to `src/page.html` ·');
+    expect(read().body).toMatch(
+      /> ⚠️ \*\*Shown on earlier code\*\* · \[click step 1\]\(\S+\) · recorded before later edits to `src\/page\.html`\n/,
+    );
+  });
+
+  it('names three of the edited files and counts the rest, and never guesses at an unknown tree', () => {
+    const { root, head, read } = shipped();
+    const files = ['b.ts', 'c.ts', 'd.ts', 'e.ts'];
+    for (const file of files) writeFileSync(join(root, 'src', file), 'x\n');
+    git(root, ['add', 'src']);
+    git(root, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--no-verify', '-mx']);
+    const tip = git(root, ['rev-parse', 'HEAD']);
+    const state = z.string().parse(process.env.FAKE_GH_STATE);
+    writeFileSync(state, JSON.stringify({ ...read(), head: tip }));
+    captured(root, git(root, ['rev-parse', `${head}^{tree}`]));
+    captured(root, '1'.repeat(40), 'pruned', true, true);
+    publishMedia(args(root, tip));
+    expect(read().body).toContain(
+      '**click** · recorded before later edits to `src/b.ts`, `src/c.ts`, `src/d.ts` and 1 more ·',
+    );
+    expect(read().body).toContain(
+      '**pruned** · recorded on code that cannot be compared with what this PR ships ·',
+    );
+  });
+
+  it('counts a capture as current when only files the app does not run changed after it', () => {
+    const { root, read } = shipped();
+    const recorded = git(root, ['rev-parse', 'HEAD^{tree}']);
+    writeFileSync(
+      join(root, 'guard.config.json'),
+      JSON.stringify({
+        evidence: { command: ['t', '{files}', '{report}'], supportPaths: ['qa/**'] },
+      }),
+    );
+    writeFileSync(join(root, '.git', 'info', 'exclude'), 'gen.ts\nguard.config.json\n');
+    mkdirSync(join(root, 'qa'));
+    for (const file of ['src/page.test.ts', 'qa/data.ts', 'README.md', 'gen.ts'])
+      writeFileSync(join(root, file), 'later\n');
+    // Committed as ship does, from an index of its own: the checkout never tracks the ignored file.
+    git(root, ['add', '-f', 'src', 'qa', 'README.md', 'gen.ts']);
+    const tree = git(root, ['write-tree']);
+    const identity = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
+    const tip = git(root, [...identity, 'commit-tree', tree, '-p', 'HEAD', '-m', 'later']);
+    git(root, ['reset', '-q']);
+    const state = z.string().parse(process.env.FAKE_GH_STATE);
+    writeFileSync(state, JSON.stringify({ ...read(), head: tip }));
+    captured(root, recorded);
+    publishMedia(args(root, tip));
+    expect(read().body).toContain('**click** · ran the code this PR ships');
   });
 
   it('does not attach a capture already attached to another PR', () => {
@@ -368,13 +402,13 @@ describe('devkit machine attach puts a capture recorded after the ship into its 
     expect(read().attachCalls).toBe(2);
   });
 
-  it('names the paths a capture differs at, and leaves the PR untouched', () => {
+  it('attaches a capture older than the PR, and says the PR marks it so', () => {
     const { root, read } = shipped();
     captured(root, git(root, ['rev-parse', 'HEAD~1^{tree}']));
     const { code, said } = attached(root, '7');
-    expect(code).toBe(1);
-    expect(said).toContain('it ran different code than this PR ships at `src/page.html`');
-    expect(read()).toMatchObject({ attachCalls: 0, body: 'caller text' });
+    expect(code).toBe(0);
+    expect(said).toContain('click: recorded before later edits to `src/page.html`; the PR says so');
+    expect(read().attachCalls).toBe(1);
   });
 
   it('refuses a merged PR, a PR of another repo, a missing PR and an empty capture', () => {

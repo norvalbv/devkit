@@ -22,7 +22,6 @@ import {
 } from '../claims.mts';
 import {
   inlineText,
-  RAN_OTHER_CODE,
   type ShownRender,
   shownRenders,
   shownTexts,
@@ -259,16 +258,13 @@ function shownVerdict(claim: Claim, data: ClaimData): Verdict | null {
   const stills = tagged.flatMap((still) => (still.url ? [{ ...still, url: still.url }] : []));
   const left = tagged.find((still) => still.left);
   const uploading = tagged.some((still) => !still.url && !still.left);
-  // A still left out for running other code is stale, unless another flow's is on its way.
-  if (!stills.length && !uploading && left?.left) {
-    const stale = left.left.startsWith(RAN_OTHER_CODE);
+  if (!stills.length && !uploading && left?.left)
     return {
       glyph: '⚠️',
-      label: stale ? 'Stale' : 'Not shown',
-      summary: `${left.flow} step ${left.step} ${stale ? 'ran code this PR has since changed: re-run the flow' : `is not in the PR: ${clip(left.left, 160)}`}`,
-      brief: stale ? 'QA still stale' : 'QA still left out',
+      label: 'Not shown',
+      summary: `${left.flow} step ${left.step} is not in the PR: ${clip(left.left, 160)}`,
+      brief: 'QA still left out',
     };
-  }
   if (!stills.length && tagged.length)
     return {
       glyph: '⏳',
@@ -286,11 +282,15 @@ function shownVerdict(claim: Claim, data: ClaimData): Verdict | null {
         }
       : null;
   const name = (still: TaggedStill) => `${still.flow} step ${still.step}`;
+  // How a still's recording is behind the PR's code, said beside its link; '' when it is current.
+  const behind = (still: TaggedStill) =>
+    `${still.older ? ` · ${still.older}` : ''}${fromEarlier(data, still.head)}`;
+  const current = stills.some((still) => !behind(still));
   return {
-    glyph: '📸',
-    label: 'Shown',
-    summary: stills.map((still) => `[${name(still)}](${still.url})`).join(', '),
-    brief: `shown in ${stills.map(name).join(', ')}`,
+    glyph: current ? '📸' : '⚠️',
+    label: current ? 'Shown' : 'Shown on earlier code',
+    summary: stills.map((still) => `[${name(still)}](${still.url})${behind(still)}`).join(', '),
+    brief: `shown ${current ? '' : 'on earlier code '}in ${stills.map(name).join(', ')}`,
     detail: {
       title: 'Stills',
       lines: stills

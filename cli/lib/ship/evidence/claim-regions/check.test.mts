@@ -1,8 +1,7 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type EvidenceEntry, evidenceDir, workingTree } from '../../../machine/manifest.mts';
 import { shownProblems } from './check.mts';
@@ -38,15 +37,15 @@ function repo() {
   return { root, tree: workingTree(root) ?? '' };
 }
 
-/** A passing capture's still for `claims`, recorded when the working tree was `tree`. */
-function captured(root: string, tree: string | null, claims: string[]): void {
+/** A capture's still for `claims`, recorded when the working tree was `tree`. */
+function captured(root: string, tree: string, claims: string[], passed = true): void {
   const dir = evidenceDir(root);
   mkdirSync(dir, { recursive: true });
   const entry: EvidenceEntry = {
     file: 'logo.step2-choose.png',
     kind: 'screenshot',
     flow: 'logo',
-    passed: true,
+    passed,
     sourceHead: 'a'.repeat(40),
     dirty: true,
     tree,
@@ -59,120 +58,32 @@ function captured(root: string, tree: string | null, claims: string[]): void {
 }
 
 describe('shownProblems', () => {
-  it('passes a Shown: claim whose tagged capture ran exactly what this ship sends', () => {
+  it('passes a claim whose tagged capture passed, even one older than the code', () => {
     const { root, tree } = repo();
     captured(root, tree, ['C1']);
-    expect(shownProblems(BODY, root, ['src/page.tsx'])).toEqual([]);
-  });
-
-  it('refuses a capture recorded before the code it shows changed, naming where', () => {
-    const { root, tree } = repo();
-    captured(root, tree, ['C1']);
+    expect(shownProblems(BODY, root)).toEqual([]);
     writeFileSync(join(root, 'src', 'page.tsx'), 'export const Page = () => "tile";\n');
-    expect(shownProblems(BODY, root, ['src/page.tsx'])).toEqual([
-      "C1's QA capture (logo) ran code that differs from what this ship sends at src/page.tsx: re-run `devkit machine run` for it after your last edit",
-    ]);
-  });
-
-  it('holds every briefed path to the capture, not only the ones that look like UI', () => {
-    const { root, tree } = repo();
-    captured(root, tree, ['C1']);
-    writeFileSync(join(root, 'README.md'), 'docs, edited\n');
-    expect(shownProblems(BODY, root, ['src/page.tsx'])).toEqual([]);
-    expect(shownProblems(BODY, root, ['src/page.tsx', 'README.md'])[0]).toMatch(/ at README\.md:/);
+    expect(shownProblems(BODY, root)).toEqual([]);
   });
 
   it('says how to tag a capture when none is tagged with the claim', () => {
     const { root, tree } = repo();
     captured(root, tree, ['C2']);
-    expect(shownProblems(BODY, root, ['src/page.tsx'])[0]).toBe(
+    expect(shownProblems(BODY, root)[0]).toBe(
       "C1 says Shown: but no passing QA capture is tagged C1: add `claim: 'C1'` to the step() that shows it and run `devkit machine run <flow>`, or say Not checked: instead",
     );
   });
 
-  it('says a capture with no recorded tree cannot be matched, rather than that it differs', () => {
-    const { root } = repo();
-    captured(root, null, ['C1']);
-    expect(shownProblems(BODY, root, ['src/page.tsx'])).toEqual([
-      "C1's QA capture (logo) recorded no tree of the code it ran, so it cannot be matched to this ship: re-run `devkit machine run` for it",
-    ]);
-  });
-
-  it('tells a capture whose tree this repository cannot read from one that recorded none', () => {
-    const { root } = repo();
-    captured(root, '1'.repeat(40), ['C1']);
-    expect(shownProblems(BODY, root, ['src/page.tsx'])[0]).toContain(
-      'recorded a tree of the code it ran that this repository cannot read (pruned, or from another clone)',
-    );
-  });
-
-  it('refuses a Shown: claim when git ignores a path this ship sends, which no capture records', () => {
-    const { root } = repo();
-    writeFileSync(join(root, '.gitignore'), 'gen.ts\n');
-    captured(root, workingTree(root) ?? '', ['C1']);
-    writeFileSync(join(root, 'gen.ts'), 'export const generated = 1;\n');
-    expect(shownProblems(BODY, root, ['src/page.tsx', 'gen.ts'])).toEqual([
-      'C1 says Shown: but git ignores gen.ts, which this ship sends, so no QA capture can record what ran there: say Not checked: instead',
-    ]);
-  });
-
-  it("holds a --pr append's earlier paths to the blob its PR already holds", () => {
-    const { root } = repo();
-    const blob = (text: string) =>
-      execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input: text })
-        .toString()
-        .trim();
-    writeFileSync(join(root, 'lib.ts'), 'export const v = 0;\n');
-    captured(root, workingTree(root) ?? '', ['C1']);
-    // The PR's first commit sent lib.ts at v1, after the capture ran v0; this append sends page.tsx.
-    mkdirSync(join(root, '.devkit'), { recursive: true });
-    const record = (sent: string) =>
-      writeFileSync(
-        join(root, '.devkit', 'reconcile-manifest.json'),
-        JSON.stringify({
-          version: 1,
-          branches: {
-            feat: {
-              repo: 'o/r',
-              baseRef: 'main',
-              paths: [{ path: 'lib.ts', blobSha: blob(sent), op: 'add' }],
-            },
-          },
-        }),
-      );
-    record('export const v = 1;\n');
-    expect(shownProblems(BODY, root, ['src/page.tsx'], 'feat')[0]).toMatch(/ at lib\.ts: re-run/);
-    expect(shownProblems(BODY, root, ['src/page.tsx'])).toEqual([]);
-    record('export const v = 0;\n');
-    expect(shownProblems(BODY, root, ['src/page.tsx'], 'feat')).toEqual([]);
-    // Briefed again, under any spelling: what this ship sends, not what the PR held, is compared.
-    writeFileSync(join(root, 'lib.ts'), 'export const v = 2;\n');
-    captured(root, workingTree(root) ?? '', ['C1']);
-    expect(shownProblems(BODY, root, ['./lib.ts'], 'feat')).toEqual([]);
+  it('refuses a claim whose only tagged capture failed', () => {
+    const { root, tree } = repo();
+    captured(root, tree, ['C1'], false);
+    expect(shownProblems(BODY, root)[0]).toMatch(/^C1 says Shown: but no passing QA capture/);
   });
 
   it('leaves a claim with no Shown: line alone', () => {
     const { root } = repo();
-    expect(
-      shownProblems('### C1 · The bar shows a tile\nNot checked: by hand\n', root, [
-        'src/page.tsx',
-      ]),
-    ).toEqual([]);
-  });
-});
-
-describe('claims-check on the evidence CLI', () => {
-  const RUN = fileURLToPath(new URL('../run.mts', import.meta.url));
-  const run = (...args: string[]) =>
-    spawnSync('node', [RUN, ...args], { input: '## Why\nx\n', encoding: 'utf8' });
-
-  it('takes the briefed paths after --, and no other command takes a stray argument', () => {
-    const { root } = repo();
-    expect(run('claims-check', '--cwd', root, '--', 'src/page.tsx').status).toBe(0);
-    const stray = run('body', 'stray');
-    expect([stray.status, stray.stderr.trim()]).toEqual([
-      1,
-      "evidence: body: unexpected argument 'stray'",
-    ]);
+    expect(shownProblems('### C1 · The bar shows a tile\nNot checked: by hand\n', root)).toEqual(
+      [],
+    );
   });
 });

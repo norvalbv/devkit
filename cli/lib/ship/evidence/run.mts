@@ -385,17 +385,8 @@ async function main(argv: string[]): Promise<void> {
     started: { type: 'string' },
     'keep-in': { type: 'string' },
     'skipped-commit': { type: 'string' },
-    'pr-branch': { type: 'string' },
   } as const;
-  // Positionals are claims-check's briefed paths, after its `--`; any other command refuses them.
-  const { values, positionals } = parseArgs({
-    args: rest,
-    options,
-    strict: true,
-    allowPositionals: true,
-  });
-  if (positionals.length && command !== 'claims-check')
-    throw new Error(`${command}: unexpected argument '${positionals[0]}'`);
+  const { values } = parseArgs({ args: rest, options, strict: true });
   if (command === 'body') {
     const caller = readFileSync(0, 'utf8');
     const pull = values.pr ? readPull(required(values, 'repo'), values.pr) : null;
@@ -406,12 +397,7 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   if (command === 'claims-check') {
-    process.exitCode = claimsCheck(
-      readFileSync(0, 'utf8'),
-      values.cwd ?? process.cwd(),
-      positionals,
-      values['pr-branch'] ?? null,
-    );
+    process.exitCode = claimsCheck(readFileSync(0, 'utf8'), values.cwd ?? process.cwd());
     return;
   }
   if (command === 'ui-item') {

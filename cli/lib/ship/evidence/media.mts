@@ -29,8 +29,12 @@ const taggedSchema = z.array(
     step: z.number().int().positive(),
     title: z.string(),
     claims: z.array(claimIdSchema).min(1),
-    /** Why the still is not in the PR: it ran other code, its flow failed. */
+    /** Why the still is not in the PR: its flow failed, its file changed. */
     left: z.string().optional(),
+    /** How its recording differs from the code of `head`; absent when it is current. */
+    older: z.string().optional(),
+    /** The PR head this section was written for, so a later push can say it is from before. */
+    head: z.string().optional(),
   }),
 );
 /** A still a flow step tagged with PR claims, with its uploaded URL, or null while its upload is
@@ -45,15 +49,14 @@ const IMAGE_CAP = 10 * MB;
 const MAX_FILES = 16;
 const MAX_SHOTS = 4;
 
-/** How a reason for leaving a flow out opens when its capture ran other code than the PR ships. */
-export const RAN_OTHER_CODE = 'it ran different code than this PR ships';
-
 export interface MediaPlan {
   picks: EvidenceEntry[];
   notes: string[];
   /** Claim-tagged stills of flows left out, with why, so their claims say so; every rebuild of a plan
-   * carries it, or a stale still would read as never recorded. */
+   * carries it, or its still would read as never recorded. */
   left: { entry: EvidenceEntry; reason: string }[];
+  /** Flows whose recording is not of the code this PR ships, each with how it differs. */
+  older?: ReadonlyMap<string, string>;
 }
 
 /** Why a passing capture may not go to this PR, or null when it may. */
@@ -128,9 +131,12 @@ export function planMedia(
 }
 
 /** A flow's captures come from one run, so its provenance is said once, above them. */
-function flowLine(entry: EvidenceEntry): string {
+function flowLine(entry: EvidenceEntry, older: string | undefined, shipped?: string): string {
   const head = `HEAD \`${entry.sourceHead.slice(0, 12)}\`${entry.dirty ? ' + uncommitted changes' : ''}`;
-  return `**${entry.flow}** · ran the code this PR ships · ${head} · flow passed`;
+  const code = shipped
+    ? `the code this PR ships at \`${shipped.slice(0, 12)}\``
+    : 'the code this PR ships';
+  return `**${entry.flow}** · ${older ?? `ran ${code}`} · ${head} · flow passed`;
 }
 
 /** A still's file less the `<flow>.` prefix `devkit machine run` names it with. */
@@ -191,11 +197,17 @@ const mediaLine = (entry: EvidenceEntry, ref: string): string =>
   entry.kind === 'video' && ATTACHMENT.test(ref) ? ref : `![${altText(entry)}](${ref})`;
 
 /** The section; `refs` maps a short sha to its uploaded URL, or to the local path gh will upload. */
-export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, string>): string {
+export function renderQaSection(
+  plan: MediaPlan,
+  refs: ReadonlyMap<string, string>,
+  head?: string,
+): string {
   const shown = plan.picks.filter((entry) => refs.has(shortSha(entry)));
   // Picks arrive flow by flow, so a flow's line opens the run of its captures.
   const media = shown.flatMap((entry, at) => [
-    ...(at === 0 || shown[at - 1].flow !== entry.flow ? [flowLine(entry), ''] : []),
+    ...(at === 0 || shown[at - 1].flow !== entry.flow
+      ? [flowLine(entry, plan.older?.get(entry.flow), head), '']
+      : []),
     captureLine(entry),
     '',
     mediaLine(entry, refs.get(shortSha(entry)) ?? ''),
@@ -211,6 +223,8 @@ export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, strin
             step: step.number,
             title: step.title,
             claims: step.claims,
+            older: plan.older?.get(entry.flow),
+            head,
           },
         ]
       : [];
@@ -223,7 +237,7 @@ export function renderQaSection(plan: MediaPlan, refs: ReadonlyMap<string, strin
   ];
   return [
     QA_BEGIN,
-    ...details(qaSummary(shown), [
+    ...details(qaSummary(shown, plan.older), [
       ...media,
       ...plan.notes.map((note) => `- ${note}`),
       ...(plan.notes.length ? [''] : []),
@@ -242,9 +256,11 @@ export function taggedStills(body: string): TaggedStill[] {
 }
 
 /** The section's collapsed line: what it attached, or that it attached nothing (its notes say why). */
-function qaSummary(shown: EvidenceEntry[]): string {
+function qaSummary(shown: EvidenceEntry[], older: MediaPlan['older']): string {
   if (!shown.length) return '⚠️ <b>QA capture</b> · nothing attached';
-  const flows = new Set(shown.map((entry) => entry.flow)).size;
+  const flows = new Set(shown.map((entry) => entry.flow));
+  const past = [...flows].filter((flow) => older?.has(flow)).length;
+  const before = past ? ` · ${past} not of the code this PR ships` : '';
   const videos = shown.filter((entry) => entry.kind === 'video').length;
   const kinds = [
     ...(videos ? [counted(videos, 'video')] : []),
@@ -254,7 +270,7 @@ function qaSummary(shown: EvidenceEntry[]): string {
     (a, b) => Number(a.slice(1)) - Number(b.slice(1)),
   );
   const shows = claims.length ? ` · shows ${claims.join(', ')}` : '';
-  return `🎬 <b>QA capture</b> · ${counted(flows, 'flow')} passed · ${kinds}${shows}`;
+  return `🎬 <b>QA capture</b> · ${counted(flows.size, 'flow')} passed${before} · ${kinds}${shows}`;
 }
 
 export const qaSectionOf = (body: string): string | null => sectionOf('qa', body);

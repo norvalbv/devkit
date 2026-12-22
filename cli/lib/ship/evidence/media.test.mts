@@ -239,6 +239,16 @@ describe('the QA section in the PR body', () => {
       expect(cart).toBeGreaterThan(section.indexOf('**Step 2'));
     });
 
+    it('says which flows were recorded on earlier code, above them and in the collapsed line', () => {
+      const older = new Map([['cart', 'recorded before later edits to `src/a.tsx`']]);
+      const mixed = renderQaSection({ picks, notes: [], left: [], older }, linked, 'd'.repeat(40));
+      expect(mixed).toContain('**cart** · recorded before later edits to `src/a.tsx` · HEAD');
+      expect(mixed).toContain(
+        `**click** · ran the code this PR ships at \`${'d'.repeat(12)}\` · HEAD`,
+      );
+      expect(mixed).toContain('2 flows passed · 1 not of the code this PR ships · 2 videos');
+    });
+
     it('counts videos and stills, and lists the claims shown, in its collapsed line', () => {
       expect(section).toContain(
         '🎬 <b>QA capture</b> · 2 flows passed · 2 videos + 2 stills · shows C1, C3</summary>',

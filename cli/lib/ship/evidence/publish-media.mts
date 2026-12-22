@@ -1,5 +1,5 @@
 /** Ship's QA-capture step, run after the PR exists: attach the apt part of the source checkout's
- * `devkit machine` capture to the PR. A capture goes to one PR only, and only if it ran that PR's code. */
+ * `devkit machine` capture to the PR. A capture goes to one PR only, marked when it is not of that PR's code. */
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
@@ -21,6 +21,8 @@ import { isImageFile } from '../../baseline-status/regression/artifacts.mts';
 import { digest, sha256 } from '../../fs-helpers.mts';
 import { readMachineConfig } from '../../machine/config.mts';
 import { type EvidenceEntry, evidenceDir, readManifest } from '../../machine/manifest.mts';
+import { appDrift, SAFE_TREE } from '../../machine/recorded.mts';
+import { codeSpan } from '../../baseline-status/regression/markdown.mts';
 import { withProcessLock } from '../../../../gate-engine/judge/process/process-lock.mts';
 import { sectionOf, withoutClaimRegions } from './block.mts';
 import { parseClaims } from './claims.mts';
@@ -30,7 +32,6 @@ import {
   type MediaPlan,
   mediaUrls,
   planMedia,
-  RAN_OTHER_CODE,
   RENDER_FILE,
   RENDERS,
   TEXT_FILE,
@@ -114,57 +115,35 @@ function changedPaths(root: string, base: string, head: string): string[] {
   return out.split('\0').filter(Boolean);
 }
 
-/** The PR's paths where the captured working tree differs from `head`, a commit or tree (none: the
- * recording shows this PR's code), or null when that cannot be read. */
-export function drifted(
+/** How a capture of `tree` differs from the code `head` ships at the PR's `paths`, or null when it is
+ * current. */
+function olderThan(
   root: string,
   tree: string | null,
   head: string,
   paths: readonly string[],
-): string[] | null {
-  if (!tree || paths.length === 0) return null;
-  const specs = paths.map((path) => `:(literal)${path}`);
-  const diff = ['diff', '--name-only', '-z', tree, head, '--', ...specs];
-  const out = spawnSync('git', diff, { cwd: root, encoding: 'utf8' });
-  return out.status === 0 ? out.stdout.split('\0').filter(Boolean) : null;
-}
-
-const listed = (paths: string[]): string =>
-  `${paths
-    .slice(0, 3)
-    .map((path) => `\`${path}\``)
-    .join(', ')}${paths.length > 3 ? ` +${paths.length - 3} more` : ''}`;
-
-function driftNote(off: string[] | null): string | null {
-  if (off === null) return `${RAN_OTHER_CODE}; rerun \`devkit machine run\``;
+): string | null {
+  const off = appDrift(root, tree, head, paths);
+  if (off === null) return 'recorded on code that cannot be compared with what this PR ships';
   if (off.length === 0) return null;
-  return `${RAN_OTHER_CODE} at ${listed(off)}; bring those to the PR head, then rerun the flow`;
+  const named = off.slice(0, 3).map((path) => codeSpan(path.replace(/\s+/g, ' ')));
+  const more = off.length > 3 ? ` and ${off.length - 3} more` : '';
+  return `recorded before later edits to ${named.join(', ')}${more}`;
 }
 
-/** A manifest is a local file anyone can edit: only a plain file name inside the evidence dir, and a
- * hex tree id (never an option git would parse), may reach the copy, the git call and the upload. */
+/** A manifest is a local file anyone can edit: only a plain file name inside the evidence dir may
+ * reach the copy and the upload. */
 const SAFE_FILE = /^(?!\.\.?$)[A-Za-z0-9._-]+$/;
-export const SAFE_TREE = /^[0-9a-f]{40,64}$/;
 
-function eligibility(
-  root: string,
-  head: string,
-  paths: string[],
-  pr: string,
-  dir: string,
-): Ineligible {
+function eligibility(pr: string, dir: string): Ineligible {
   const uploads = readUploads(dir);
-  const ran = new Map<string | null, string | null>();
   return (entry) => {
     if (!SAFE_FILE.test(entry.file) || (entry.tree !== null && !SAFE_TREE.test(entry.tree)))
       return 'its manifest entry is not one `devkit machine run` writes';
     if (!existsSync(join(dir, entry.file)) || sha256(join(dir, entry.file)) !== entry.sha256)
       return 'its file changed or went missing after it was captured; rerun the flow';
     const elsewhere = uploads[entry.sha256];
-    if (elsewhere && elsewhere !== pr) return `it is already attached to ${elsewhere}`;
-    if (!ran.has(entry.tree))
-      ran.set(entry.tree, driftNote(drifted(root, entry.tree, head, paths)));
-    return ran.get(entry.tree) ?? null;
+    return elsewhere && elsewhere !== pr ? `it is already attached to ${elsewhere}` : null;
   };
 }
 
@@ -218,7 +197,7 @@ function attachFresh(
   const failed = plan.picks.filter((entry) => !urls.has(shortSha(entry)));
   const notes = [...plan.notes, ...failed.map(uploadFailed)];
   const settled = finalBody(
-    withQaSection(after.body, renderQaSection({ ...plan, notes }, urls)),
+    withQaSection(after.body, renderQaSection({ ...plan, notes }, urls, args.head)),
     args.head,
   );
   if (settled !== after.body) writeBody(repo, pr, settled);
@@ -238,7 +217,7 @@ function withoutRetries(
 ): MediaPlan {
   const failed = plan.picks.filter((e) => !refs.has(shortSha(e)) && uploads[e.sha256] === pr);
   const note = (e: EvidenceEntry) =>
-    `\`${e.file}\`: its upload failed on an earlier ship and is never retried; rerun the flow`;
+    `\`${e.file}\`: its upload failed on an earlier ship and is never retried; rerun the flow under a new --name`;
   const picks = plan.picks.filter((entry) => !failed.includes(entry));
   return { ...plan, picks, notes: [...plan.notes, ...failed.map(note)] };
 }
@@ -260,9 +239,16 @@ function planFor({ source, repo, pr, head }: MediaArgs): Planned | null {
   const prUrl = `https://github.com/${repo}/pull/${pr}`;
   const paths = changedPaths(source, pull.baseRefOid, head);
   const reason = recipe ? uiPathReason(paths, resolveGuardConfig(source).uiEvidence.paths) : null;
-  const plan = planMedia(entries, eligibility(source, head, paths, prUrl, dir), reason);
+  const plan = planMedia(entries, eligibility(prUrl, dir), reason);
+  const older = new Map<string, string>();
+  // A flow's captures come from one run, so any of them dates all of them.
+  for (const { flow, tree } of new Map(plan.picks.map((entry) => [entry.flow, entry])).values()) {
+    const how = olderThan(source, tree, head, paths);
+    if (how) older.set(flow, how);
+  }
+  for (const [flow, how] of older) console.error(`evidence: ${flow}: ${how}; the PR says so`);
   const empty = plan.picks.length === 0 && plan.notes.length === 0;
-  return empty ? null : { body: pull.body, dir, prUrl, plan };
+  return empty ? null : { body: pull.body, dir, prUrl, plan: { ...plan, older } };
 }
 
 /** Attach the apt capture to the PR; null when the PR moved on or there was nothing to say. */
@@ -281,7 +267,10 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
   const unsent = [...result.missing, ...fresh.map((entry) => entry.file)];
   if (options.picksOnly && plan.picks.length === 0) return result;
   if (fresh.length === 0) {
-    const body = finalBody(withQaSection(current, renderQaSection(plan, refs)), args.head);
+    const body = finalBody(
+      withQaSection(current, renderQaSection(plan, refs, args.head)),
+      args.head,
+    );
     if (body !== current) writeBody(args.repo, args.pr, body);
     recordUploads(dir, plan.picks, prUrl);
     return result;
@@ -302,7 +291,10 @@ export function publishMedia(args: MediaArgs, options: PublishOptions = {}): Med
       `evidence: attaching ${files.length} QA capture file(s): ${fresh.map((e) => e.file).join(', ')}`,
     );
     // Fitted first: a body that cannot be written must not leave its captures recorded as sent.
-    const body = finalBody(withQaSection(latest.body, renderQaSection(plan, refs)), args.head);
+    const body = finalBody(
+      withQaSection(latest.body, renderQaSection(plan, refs, args.head)),
+      args.head,
+    );
     // Recorded before the upload, so a failed or interrupted one is never sent twice.
     recordUploads(dir, fresh, prUrl);
     const failed = attachFresh(args, body, staging, files, plan);
