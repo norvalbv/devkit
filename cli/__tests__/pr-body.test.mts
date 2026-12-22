@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderEvidenceBlock, upsertEvidenceBlock } from '../lib/ship/evidence/block.mts';
 import { notRun } from '../lib/ship/evidence/outcome.mts';
 import { publishBody, replaceCallerText } from '../lib/ship/evidence/pr-body.mts';
@@ -39,25 +39,22 @@ if (args[1] === 'view') {
 let bin: string;
 let state: string;
 let log: string;
-let saved: NodeJS.ProcessEnv;
 
 beforeEach(() => {
-  saved = { ...process.env };
   bin = mkdtempSync(join(tmpdir(), 'pr-body-'));
   writeFileSync(join(bin, 'gh'), GH_STUB);
   chmodSync(join(bin, 'gh'), 0o755);
   state = join(bin, 'gh.body');
   log = join(bin, 'gh.log');
-  Object.assign(process.env, {
-    PATH: `${bin}:${process.env.PATH}`,
-    GH_LOG: log,
-    GH_STATE: state,
-    GH_HEAD_OID: HEAD,
-  });
+  vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+  vi.stubEnv('GH_LOG', log);
+  vi.stubEnv('GH_STATE', state);
+  vi.stubEnv('GH_HEAD_OID', HEAD);
 });
 
 afterEach(() => {
-  process.env = saved;
+  // In place: Node 24.24 finds a child's program on the original environment, not a replaced one.
+  vi.unstubAllEnvs();
   rmSync(bin, { recursive: true, force: true });
 });
 
@@ -90,7 +87,7 @@ describe('PR body rewrite loop', () => {
 
   it('gives up as contended after three writes that never stick', () => {
     setBody('old\n');
-    process.env.GH_EDIT_DROP = '1';
+    vi.stubEnv('GH_EDIT_DROP', '1');
     expect(replaceCallerText('acme/app', '7', 'new\n')).toBe('contended');
     expect(publishBody('acme/app', '7', HEAD, (b) => upsertEvidenceBlock(b, BLOCK))).toBe(
       'contended',
@@ -101,8 +98,9 @@ describe('PR body rewrite loop', () => {
   it('carries the newer block when an evidence publish lands between its write and verify', () => {
     const newer = renderEvidenceBlock(notRun('no-test-change', 'no test', HEAD, null), null);
     setBody(`old\n\n${BLOCK}\n`);
-    process.env.GH_RACE = join(bin, 'race.body');
-    writeFileSync(process.env.GH_RACE, `old\n\n${newer}\n`);
+    const race = join(bin, 'race.body');
+    vi.stubEnv('GH_RACE', race);
+    writeFileSync(race, `old\n\n${newer}\n`);
 
     expect(replaceCallerText('acme/app', '7', 'new\n')).toBe('written');
     expect(body()).toBe(`new\n\n${newer}\n`);
@@ -201,7 +199,7 @@ describe('devkit pr-body', () => {
   it('refuses without writing when the PR cannot be read', () => {
     const { dir } = repo();
     setBody(`old\n\n${BLOCK}\n`);
-    process.env.GH_VIEW_STATUS = '1';
+    vi.stubEnv('GH_VIEW_STATUS', '1');
 
     const r = run(dir, ['7', '--body-file', '-'], 'new\n');
 
@@ -214,7 +212,7 @@ describe('devkit pr-body', () => {
   it('says the description may have changed once a write went out', () => {
     const { dir } = repo();
     setBody('old\n');
-    process.env.GH_EDIT_DROP = '1';
+    vi.stubEnv('GH_EDIT_DROP', '1');
 
     const r = run(dir, ['7', '--body-file', '-'], 'new\n');
 
@@ -225,7 +223,7 @@ describe('devkit pr-body', () => {
   it('names a failed edit as one that may have changed the description', () => {
     const { dir } = repo();
     setBody('old\n');
-    process.env.GH_EDIT_STATUS = '1';
+    vi.stubEnv('GH_EDIT_STATUS', '1');
 
     const r = run(dir, ['7', '--body-file', '-'], 'new\n');
 
