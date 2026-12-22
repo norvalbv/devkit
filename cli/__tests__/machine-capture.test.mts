@@ -14,6 +14,7 @@ import {
   recordFlow,
   workingTree,
 } from '../lib/machine/manifest.mts';
+import { sha256 } from '../lib/fs-helpers.mts';
 import { testExecFileSync } from './_helpers.mts';
 
 const PAGE = `<h1 id="t">machine fixture</h1><button id="b" onclick="t.textContent='clicked'">Go</button>`;
@@ -67,7 +68,7 @@ function flowFile(root: string, name: string, body: string): string {
   const file = join(root, `${name}.mjs`);
   writeFileSync(
     file,
-    `import assert from 'node:assert/strict';\nexport default async ({ page, url, shot, step }) => {\n${body}\n};\n`,
+    `import assert from 'node:assert/strict';\nexport default async ({ page, url, shot, step, exec }) => {\n${body}\n};\n`,
   );
   return file;
 }
@@ -126,7 +127,16 @@ describe.runIf(browserReady)('machine capture (headless browser)', () => {
     const { evidence, result } = await capture(root, flow);
     expect(result.passed).toBe(false);
     expect(result.error).toMatch(/nope/);
-    expect(readManifest(evidence)).toMatchObject([{ file: 'wrong.webm', passed: false }]);
+    expect(readManifest(evidence)).toMatchObject([
+      { file: 'wrong.webm', passed: false, script: sha256(flow), error: result.error },
+    ]);
+  }, 60_000);
+
+  it('leaves a run that failed for want of a desktop free to run again', async () => {
+    const root = repo();
+    const { evidence, result } = await capture(root, flowFile(root, 'desk', "exec(['ls']);"));
+    expect(result.error).toBe('exec needs full mode: `devkit machine up --full`');
+    expect(readManifest(evidence)[0].script).toBeUndefined();
   }, 60_000);
 
   it('records a flow that cannot even be imported as failed, with its video', async () => {

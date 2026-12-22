@@ -3,7 +3,7 @@
 
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { resolveFromCwd, resolveGuardConfig, TEST_INFIX } from '../../config.mts';
+import { resolveFromCwd, resolveGuardConfig, isTestPath } from '../../config.mts';
 import { git, stagedFiles } from '../git-io.mts';
 
 export interface SoleRecordChange {
@@ -28,10 +28,6 @@ const SAFE_GLOB_RE = /^[\w./*@+-]+$/;
 /** The rescope that adds `added` to a Scope. It keeps `globs`, because a rescope REPLACES the Scope. */
 export function rescopeCommand(slug: string, globs: string[], added: string[], reason: string) {
   return `guard-decisions rescope ${slug} --scope "${[...globs, ...added].join(',')}" --reason "${reason}"`;
-}
-
-function isTestPath(file: string): boolean {
-  return TEST_INFIX.test(file) || file.split('/').includes('__tests__');
 }
 
 /** The one record a commit stages, with its non-test source files; null for any other shape. */

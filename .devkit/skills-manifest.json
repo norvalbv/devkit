@@ -11,7 +11,7 @@
     "backend-performance/SKILL.md": "4886e1f948d059bba5c35de1f79643a102adeebd3387c267cc2aa72a4171cd89",
     "backend-performance/scripts/checklist.mjs": "b086ec20a75ce12ea4b49d9181022f24dc9000f8301ca1f4b1b891d3cf201cc6",
     "brainstorming/SKILL.md": "63ceaa9a90895c39801ef7a8d6f2e6a3be58361ee8d24fae1779f0f4b595a294",
-    "commit-gates/SKILL.md": "a1a3cb9bffe41dfb959b6249f5a9a26daa07c1069dceaca5628b2be78e1c1567",
+    "commit-gates/SKILL.md": "0d6388e191d69605ca073092574a606b32520022db73710ef3eaa6d87487985a",
     "commit-guard/SKILL.md": "3898cdfa7e2fe54eedceb74bd076332cb802d8759c3982daf9b057d17bcce46d",
     "commit-guard/references/co-occurrence.md": "134e5df5ed93553bf60be21302ff2d75b66394d1fedf310e9f3d42eb65102074",
     "commit-guard/scripts/checklist.mjs": "a2fa512327982a52c23762299394a7ff276d3adab80780cafc1fb93e647d7e1e",
@@ -35,7 +35,7 @@
     "upstream-sync/SKILL.md": "1007c8377ac15393dcc9db5384d80bd38487c85aa465921ae0b49ba5a91bad70",
     "upstream-sync/scripts/sync.mjs": "218aa7ad7e96f280f281a38f99919f2ce55eace902ed95b1119a0099ddbb3c76",
     "upstream-sync/scripts/verify-merge.mjs": "afb2977ab8b7a96fac2e93e29a68ae432508ba7e63d03c580fcf03229fcd0676",
-    "using-devkit/SKILL.md": "1906e8aaaf491a75c3c4606d0f1e3a99bf51086c2797e32d7550ace6ed054681"
+    "using-devkit/SKILL.md": "2bc46d4c94182ead78ee1b31bff09f2b11e06035f79acd3c7e3a27dfee21c1b8"
   },
   "providers": {
     "claude": {
@@ -48,7 +48,7 @@
         "backend-performance/SKILL.md": "4886e1f948d059bba5c35de1f79643a102adeebd3387c267cc2aa72a4171cd89",
         "backend-performance/scripts/checklist.mjs": "b086ec20a75ce12ea4b49d9181022f24dc9000f8301ca1f4b1b891d3cf201cc6",
         "brainstorming/SKILL.md": "63ceaa9a90895c39801ef7a8d6f2e6a3be58361ee8d24fae1779f0f4b595a294",
-        "commit-gates/SKILL.md": "a1a3cb9bffe41dfb959b6249f5a9a26daa07c1069dceaca5628b2be78e1c1567",
+        "commit-gates/SKILL.md": "0d6388e191d69605ca073092574a606b32520022db73710ef3eaa6d87487985a",
         "commit-guard/SKILL.md": "3898cdfa7e2fe54eedceb74bd076332cb802d8759c3982daf9b057d17bcce46d",
         "commit-guard/references/co-occurrence.md": "134e5df5ed93553bf60be21302ff2d75b66394d1fedf310e9f3d42eb65102074",
         "commit-guard/scripts/checklist.mjs": "a2fa512327982a52c23762299394a7ff276d3adab80780cafc1fb93e647d7e1e",
@@ -72,7 +72,7 @@
         "upstream-sync/SKILL.md": "1007c8377ac15393dcc9db5384d80bd38487c85aa465921ae0b49ba5a91bad70",
         "upstream-sync/scripts/sync.mjs": "218aa7ad7e96f280f281a38f99919f2ce55eace902ed95b1119a0099ddbb3c76",
         "upstream-sync/scripts/verify-merge.mjs": "afb2977ab8b7a96fac2e93e29a68ae432508ba7e63d03c580fcf03229fcd0676",
-        "using-devkit/SKILL.md": "1906e8aaaf491a75c3c4606d0f1e3a99bf51086c2797e32d7550ace6ed054681"
+        "using-devkit/SKILL.md": "2bc46d4c94182ead78ee1b31bff09f2b11e06035f79acd3c7e3a27dfee21c1b8"
       }
     },
     "codex": {
@@ -85,7 +85,7 @@
         "backend-performance/SKILL.md": "4886e1f948d059bba5c35de1f79643a102adeebd3387c267cc2aa72a4171cd89",
         "backend-performance/scripts/checklist.mjs": "b086ec20a75ce12ea4b49d9181022f24dc9000f8301ca1f4b1b891d3cf201cc6",
         "brainstorming/SKILL.md": "63ceaa9a90895c39801ef7a8d6f2e6a3be58361ee8d24fae1779f0f4b595a294",
-        "commit-gates/SKILL.md": "a1a3cb9bffe41dfb959b6249f5a9a26daa07c1069dceaca5628b2be78e1c1567",
+        "commit-gates/SKILL.md": "0d6388e191d69605ca073092574a606b32520022db73710ef3eaa6d87487985a",
         "commit-guard/SKILL.md": "3898cdfa7e2fe54eedceb74bd076332cb802d8759c3982daf9b057d17bcce46d",
         "commit-guard/references/co-occurrence.md": "134e5df5ed93553bf60be21302ff2d75b66394d1fedf310e9f3d42eb65102074",
         "commit-guard/scripts/checklist.mjs": "a2fa512327982a52c23762299394a7ff276d3adab80780cafc1fb93e647d7e1e",
@@ -109,7 +109,7 @@
         "upstream-sync/SKILL.md": "1007c8377ac15393dcc9db5384d80bd38487c85aa465921ae0b49ba5a91bad70",
         "upstream-sync/scripts/sync.mjs": "218aa7ad7e96f280f281a38f99919f2ce55eace902ed95b1119a0099ddbb3c76",
         "upstream-sync/scripts/verify-merge.mjs": "afb2977ab8b7a96fac2e93e29a68ae432508ba7e63d03c580fcf03229fcd0676",
-        "using-devkit/SKILL.md": "1906e8aaaf491a75c3c4606d0f1e3a99bf51086c2797e32d7550ace6ed054681"
+        "using-devkit/SKILL.md": "2bc46d4c94182ead78ee1b31bff09f2b11e06035f79acd3c7e3a27dfee21c1b8"
       }
     },
     "cursor": {
@@ -122,7 +122,7 @@
         "backend-performance/SKILL.md": "4886e1f948d059bba5c35de1f79643a102adeebd3387c267cc2aa72a4171cd89",
         "backend-performance/scripts/checklist.mjs": "b086ec20a75ce12ea4b49d9181022f24dc9000f8301ca1f4b1b891d3cf201cc6",
         "brainstorming/SKILL.md": "63ceaa9a90895c39801ef7a8d6f2e6a3be58361ee8d24fae1779f0f4b595a294",
-        "commit-gates/SKILL.md": "a1a3cb9bffe41dfb959b6249f5a9a26daa07c1069dceaca5628b2be78e1c1567",
+        "commit-gates/SKILL.md": "0d6388e191d69605ca073092574a606b32520022db73710ef3eaa6d87487985a",
         "commit-guard/SKILL.md": "3898cdfa7e2fe54eedceb74bd076332cb802d8759c3982daf9b057d17bcce46d",
         "commit-guard/references/co-occurrence.md": "134e5df5ed93553bf60be21302ff2d75b66394d1fedf310e9f3d42eb65102074",
         "commit-guard/scripts/checklist.mjs": "a2fa512327982a52c23762299394a7ff276d3adab80780cafc1fb93e647d7e1e",
@@ -146,7 +146,7 @@
         "upstream-sync/SKILL.md": "1007c8377ac15393dcc9db5384d80bd38487c85aa465921ae0b49ba5a91bad70",
         "upstream-sync/scripts/sync.mjs": "218aa7ad7e96f280f281a38f99919f2ce55eace902ed95b1119a0099ddbb3c76",
         "upstream-sync/scripts/verify-merge.mjs": "afb2977ab8b7a96fac2e93e29a68ae432508ba7e63d03c580fcf03229fcd0676",
-        "using-devkit/SKILL.md": "1906e8aaaf491a75c3c4606d0f1e3a99bf51086c2797e32d7550ace6ed054681"
+        "using-devkit/SKILL.md": "2bc46d4c94182ead78ee1b31bff09f2b11e06035f79acd3c7e3a27dfee21c1b8"
       }
     }
   }

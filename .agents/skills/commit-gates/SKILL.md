@@ -177,7 +177,8 @@ same directory, kept for the newest 300 runs only (`DEVKIT_TELEMETRY_KEEP`), and
   change. It then says: add before (base branch) and after (this branch) screenshots when you open
   or update the PR, or say there that nothing visible changed, followed by why. In a repo whose
   `guard.config.json` declares a `machine` recipe it says instead: record it working with `devkit
-  machine up` + `run <flow>`, then `devkit machine attach <pr>`, which puts the capture in the PR. A judge outage
+  machine up` + `run <flow>`, then `devkit machine attach <pr>`, which puts the capture in the PR. Do it
+  once, after the last gate fix, not at every commit that shows the line. A judge outage
   means no advice, and the judge can miss: when a change showed in the UI, attach the screenshots
   even if the reminder stayed silent. `uiEvidence.paths` adds globs to the defaults, for backend or
   `.ts` files whose output a repo knows the UI renders. `devkit ship --dry-gates` applies the path

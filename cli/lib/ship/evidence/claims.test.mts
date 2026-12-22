@@ -8,7 +8,7 @@ import {
 import { callerText, renderEvidenceBlock, withSection } from './block.mts';
 import type { EvidenceEntry } from '../../machine/manifest.mts';
 import {
-  RAN_OTHER_CODE,
+  type MediaPlan,
   renderQaSection,
   renderRendersSection,
   textRender,
@@ -457,44 +457,49 @@ describe('refreshClaims', () => {
     expect(body).not.toMatch(/0 lines|<summary>Diff<\/summary>/);
   });
 
-  it('says a tagged QA still is stale when its flow ran code this PR has since changed', () => {
-    const entry: EvidenceEntry = {
-      file: 'logo.step2-choose.png',
+  it('says a tagged QA still is from before later edits, and never shows it as current', () => {
+    const still = (flow: string, sha: string): EvidenceEntry => ({
+      file: `${flow}.step2-choose.png`,
       kind: 'screenshot',
-      flow: 'logo',
+      flow,
       passed: true,
       sourceHead: HEAD,
       dirty: false,
       tree: 'd'.repeat(40),
-      sha256: 'e'.repeat(64),
+      sha256: sha.repeat(64),
       bytes: 10,
       capturedAt: '2026-12-14T00:00:00.000Z',
       step: { number: 2, title: 'Choose the tile', claims: ['C1'] },
+    });
+    const [old, now] = [still('logo', 'e'), still('menu', 'f')];
+    const how = 'recorded before later edits to `src/a.tsx`';
+    const refs = new Map([
+      ['e'.repeat(12), URL_A],
+      ['f'.repeat(12), `${URL_A}f`],
+    ]);
+    const shows = (plan: Partial<MediaPlan>, head = HEAD, sent = refs) => {
+      const qa = renderQaSection({ picks: [], notes: [], left: [], ...plan }, sent, HEAD);
+      return refreshClaims(withSection('qa', shipped(), qa), head);
     };
-    const left = (reason: string) =>
-      refreshClaims(
-        withSection(
-          'qa',
-          shipped(),
-          renderQaSection({ picks: [], notes: [], left: [{ entry, reason }] }, new Map()),
-        ),
-        HEAD,
-      );
-    const body = left(`${RAN_OTHER_CODE} at \`src/a.tsx\`; bring those to the PR head`);
-    expect(body).toContain(
-      '> ⚠️ **Stale** · logo step 2 ran code this PR has since changed: re-run the flow',
+    const older = new Map([['logo', how]]);
+    const body = shows({ picks: [old], older });
+    expect(body).toContain(`> ⚠️ **Shown on earlier code** · [logo step 2](${URL_A}) · ${how}\n`);
+    expect(body).toContain('| tested · shown on earlier code in logo step 2 |');
+    // Beside a current still the claim is shown, and the older one still says what it is.
+    expect(shows({ picks: [old, now], older })).toContain(
+      `> 📸 **Shown** · [logo step 2](${URL_A}) · ${how}, [menu step 2](${URL_A}f)\n`,
     );
-    expect(body).toContain(
-      '| ✅ | **C1** · The top bar can show the shop logo as a rounded tile | tested · QA still stale |',
+    // A push made outside ship leaves the section as it was written for the head before it.
+    expect(shows({ picks: [now] }, 'c'.repeat(40))).toContain(
+      `> ⚠️ **Shown on earlier code** · [menu step 2](${URL_A}f) · from \`${HEAD.slice(0, 12)}\`, before the latest push`,
     );
-    expect(left('its flow failed')).toContain(
+    const left = [{ entry: old, reason: 'its flow failed' }];
+    expect(shows({ left })).toContain(
       '> ⚠️ **Not shown** · logo step 2 is not in the PR: its flow failed',
     );
     // Another flow's still for the same claim, still uploading, is what the claim says.
-    const other = { ...entry, file: 'menu.step2-choose.png', flow: 'menu', sha256: 'f'.repeat(64) };
-    const plan = { picks: [other], notes: [], left: [{ entry, reason: RAN_OTHER_CODE }] };
-    const qa = renderQaSection(plan, new Map([['f'.repeat(12), './menu.step2-choose.png']]));
-    expect(refreshClaims(withSection('qa', shipped(), qa), HEAD)).toContain(
+    const pending = new Map([['f'.repeat(12), './menu.step2-choose.png']]);
+    expect(shows({ picks: [now], left }, HEAD, pending)).toContain(
       'its QA still is still being uploaded',
     );
   });

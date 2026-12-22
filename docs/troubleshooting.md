@@ -542,7 +542,8 @@ when the change could alter a rendered screen, and the line gives its one-line r
 cached per diff, and a judge outage or timeout (30 s) means no reminder. When nothing a user sees
 changed, say so in the PR description rather than attaching screenshots. A repo with a `machine`
 recipe is asked for a recording instead: `devkit machine up`, `run <flow>`, then `devkit machine
-attach <pr>` once the PR is open (the reminder fires inside the ship, so recording comes after it).
+attach <pr>` once the PR is open (the reminder fires inside the ship). Record once, after the last
+gate fix, not at every commit that shows the line.
 To be reminded about paths
 the judge misses, add their globs to `uiEvidence.paths` in `guard.config.json`; to drop the reminder
 entirely, deselect the `ui-evidence` guard with `devkit init --guards <the guards you keep>`.
