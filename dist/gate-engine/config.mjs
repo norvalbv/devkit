@@ -333,7 +333,7 @@ export function resolveFromCwd(cfg, field, value) {
         return null;
     return isAbsolute(raw) ? raw : resolve(cfg.cwd, raw);
 }
-export { TEST_INFIX, JS_TS_SOURCE_RE, sourceMatchers } from './config-source-matchers.mjs';
+export { TEST_INFIX, JS_TS_SOURCE_RE, isTestPath, sourceMatchers, } from './config-source-matchers.mjs';
 /**
  * A structure tree's effective source extensions: its own `sourceExtensions` override, else the
  * repo-wide `cfg.sourceExtensions`. So a tree can speak `.tsx` in a `.mjs` repo (or vice-versa).

@@ -28,6 +28,10 @@ const entrySchema = z.strictObject({
     sha256: z.string(),
     bytes: z.number().int().nonnegative(),
     capturedAt: z.string(),
+    /** The flow script's sha256; absent when the run failed for want of something other than an edit. */
+    script: z.string().optional(),
+    /** Why the run failed. */
+    error: z.string().optional(),
     /** Absent on a video, a `shot()` still, and every still recorded before steps were kept. */
     step: stepSchema.optional(),
 });

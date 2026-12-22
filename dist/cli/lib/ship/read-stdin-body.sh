@@ -60,11 +60,7 @@ ship_check_body_claims() {
   if ship_prequeue_active && [ "$BODY_SET" -eq 0 ] && [ "$BODY_FILE_SET" -eq 0 ]; then return 0; fi
   local run="$SCRIPT_DIR/evidence/run.mts"
   [ -f "$run" ] || run="$SCRIPT_DIR/evidence/run.mjs"
-  # The briefed paths, so a Shown: claim's QA capture is held to exactly what this ship sends; a --pr
-  # append (reship with no --base) also sends its PR's earlier commits, recorded under its branch.
-  local append=()
-  if [ "${REWRITE:-1}" -eq 0 ]; then append=(--pr-branch "$BR"); fi
-  printf '%s' "$BODY" | node "$run" claims-check --cwd "$ROOT" ${append[@]+"${append[@]}"} -- ${PATHS[@]+"${PATHS[@]}"}
+  printf '%s' "$BODY" | node "$run" claims-check --cwd "$ROOT"
 }
 
 # The --resume banner's body clause, naming the body that will SHIP (sc-3411): --body/--body-file
