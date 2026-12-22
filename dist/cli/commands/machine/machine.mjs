@@ -1,15 +1,16 @@
 /** `devkit machine`: give the agent in this worktree its own machine for QA screenshots and video. */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { groupAlive, ownsGroup, pickPort, seedSlot, signalGroup, slotProcessEnv, startApp, stopGroup, waitForHttp, } from '../../lib/machine/app.mjs';
 import { boxExec, boxRunning, engineProblem, ensureImage, removeBox, screenshot, startBox, viewUrl, } from '../../lib/machine/box.mjs';
 import { DEVTOOLS_NEEDS_LIGHT, expand, readMachineConfig, slotEnv, } from '../../lib/machine/config.mjs';
-import { runFlow } from '../../lib/machine/flow.mjs';
+import { flowName, runFlow } from '../../lib/machine/flow.mjs';
 import { acquireLease, claimStart, findLease, listLeases, machinesRoot, memoryPressure, PORT_BASE, PORTS_PER_SLOT, releaseLease, slotDir, updateLease, } from '../../lib/machine/lease.mjs';
 import { clearEvidence, evidenceDir } from '../../lib/machine/manifest.mjs';
+import { repeatOf } from '../../lib/machine/recorded.mjs';
 import { shellQuote } from '../../../gate-engine/review/valve/shell-word.mjs';
 import { VIDEO_CAP } from '../../lib/ship/evidence/media.mjs';
 const READY_TIMEOUT_MS = 120_000;
@@ -65,8 +66,15 @@ whatever answers DevTools on the desktop (its Chromium, or an app started with
 --remote-debugging-port=9222 after \`exec -- pkill chromium\`), \`exec([...])\` returns a desktop
 command's stdout, and the video is the whole screen. A throw fails the run (exit 1). Captures land in
 the worktree's git dir. \`devkit ship\` attaches the passing ones to its PR; for a capture recorded
-after the ship, \`attach <pr>\` does it, either way only when it ran the code that PR ships. Anything
-on screen ends up in the PR, so seed data must be fake.`,
+after the ship, \`attach <pr>\` does it. Anything on screen ends up in the PR, so seed data must be fake.
+
+Record once, last: finish the code and every gate fix, then \`run\` the flow that proves it; to debug,
+drive the app yourself. \`run\` does nothing (exit 0) while the flow's last run passed and no file the
+app runs has changed since, even if the flow was edited, unless it now names a \`claim\` no still shows
+or its video was too big to attach. It refuses (exit 1) to repeat a failure until the flow or the app
+changes. Tests, evidence.supportPaths, markdown and files git ignores are not files the app runs. A
+capture older than the code its PR ships is attached marked as recorded before those edits. To record
+another flow kept in the same file, give it its own --name; to start afresh, \`clear\`.`,
     valueFlags: ['--name'],
 };
 const worktreeRoot = (cwd) => realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim());
@@ -96,6 +104,7 @@ function tail(file) {
         return '(no app log)';
     }
 }
+const ATTACHES = '`devkit ship` attaches it, or `devkit machine attach <pr>` once the PR is open';
 const say = (message) => console.error(`devkit machine: ${message}`);
 const NO_MACHINE = 'no machine for this worktree; run `devkit machine up` first';
 const NO_DESKTOP = "this worktree's machine has no desktop; run `devkit machine up --full`";
@@ -253,7 +262,7 @@ function report(result, evidence) {
     if (result.entries.some((entry) => entry.kind === 'video' && entry.bytes > VIDEO_CAP))
         say('the video is over the 9 MB a PR attaches; shorten the flow so it can be uploaded');
     if (result.passed)
-        say(`flow "${result.flow}" passed; \`devkit ship\` attaches it, or \`devkit machine attach <pr>\` once the PR is open`);
+        say(`flow "${result.flow}" passed; ${ATTACHES}`);
     else
         say(`flow "${result.flow}" failed: ${result.error}\n  its capture is kept locally and never uploaded`);
     return result.passed ? 0 : 1;
@@ -272,12 +281,20 @@ function ownLease(root, desktop) {
         return updateLease(machinesRoot(), lease, {}) ?? released();
     return null;
 }
+/** `path` with its links resolved, as the worktree root's are, or as given when nothing is there. */
+const realPath = (path) => (existsSync(path) ? realpathSync(path) : resolve(path));
 async function run(root, rest) {
     const options = { name: { type: 'string' } };
     const { values, positionals } = parseArgs({ args: rest, options, allowPositionals: true });
     const [flowPath] = positionals;
     if (!flowPath)
         say('usage: devkit machine run <flow.mjs> [--name <label>]');
+    // Asked before the machine is, so nobody starts an app for a run that is not needed.
+    const repeat = flowPath && repeatOf(root, flowName(flowPath, values.name), realPath(flowPath));
+    if (repeat) {
+        say(repeat.passed ? `${repeat.why}; ${ATTACHES}` : repeat.why);
+        return repeat.passed ? 0 : 1;
+    }
     const lease = flowPath ? ownLease(root, false) : null;
     if (!flowPath || !lease)
         return 1;

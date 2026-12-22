@@ -15,6 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { z } from 'zod';
+import { sha256 } from '../fs-helpers.mjs';
 import { errorMessage } from '../ship/review/shared/common.mjs';
 import { boxOutput, screenshot, startRecording, stopRecording } from './box.mjs';
 import { claimIdSchema, provenance, recordFlow, shotFile, } from './manifest.mjs';
@@ -225,9 +226,12 @@ function narration(page) {
         },
     };
 }
+/** Failures the same flow and code can come back from, so they never stop it from running again. */
+const NO_DESKTOP = 'exec needs full mode: `devkit machine up --full`';
+const RECORDING_LOST = 'the recording was lost, so nothing proves this run';
 const execIn = (box) => (argv) => {
     if (!box)
-        throw new Error('exec needs full mode: `devkit machine up --full`');
+        throw new Error(NO_DESKTOP);
     return boxOutput(box.name, argv);
 };
 function boxRecorder(box, evidence, flow) {
@@ -249,16 +253,20 @@ async function openPage({ box, devtools, url, profile }) {
     // An attached flow's url is its app's own address, so `goto(url)` reloads the app.
     return { ...app, url: app.page.url() };
 }
+/** The name a flow's captures are filed under: `--name`, else its file's. */
+export const flowName = (flowPath, name) => name ?? basename(flowPath, extname(flowPath));
 /** Record `flowPath` on the slot's page; a throw or a timeout fails it (passed:false, kept locally). */
 export async function runFlow(input) {
     const { root, flowPath, evidence, box, pace = 1 } = input;
-    const flow = input.name ?? basename(flowPath, extname(flowPath));
+    const flow = flowName(flowPath, input.name);
     if (!FLOW_NAME.test(flow))
         throw new Error(`flow name "${flow}" may hold only letters, digits, ".", "_" and "-"; pass --name`);
     // A fresh URL per run, so a rewritten flow is re-imported rather than served from the module cache.
     const href = `${pathToFileURL(resolve(flowPath)).href}?run=${Date.now()}`;
     mkdirSync(evidence, { recursive: true });
     const facts = provenance(root);
+    const file = resolve(flowPath);
+    const script = existsSync(file) ? sha256(file) : undefined;
     const files = [];
     const { page, close, url } = await openPage(input);
     const recorder = box
@@ -325,11 +333,13 @@ export async function runFlow(input) {
             warning = STILL_DRAWN;
         });
         if (recording && !(await recorder.stop()))
-            error ??= 'the recording was lost, so nothing proves this run';
+            error ??= RECORDING_LOST;
         await close();
     }
     const passed = error === undefined;
     // A run refused before it recorded anything leaves the flow's earlier capture alone.
-    const entries = recording ? recordFlow(evidence, flow, files, { ...facts, passed }) : [];
+    const again = error === NO_DESKTOP || error === RECORDING_LOST;
+    const ran = { ...facts, passed, error, script: again ? undefined : script };
+    const entries = recording ? recordFlow(evidence, flow, files, ran) : [];
     return { flow, passed, entries, error, warning };
 }

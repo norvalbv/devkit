@@ -14,8 +14,12 @@ const taggedSchema = z.array(z.strictObject({
     step: z.number().int().positive(),
     title: z.string(),
     claims: z.array(claimIdSchema).min(1),
-    /** Why the still is not in the PR: it ran other code, its flow failed. */
+    /** Why the still is not in the PR: its flow failed, its file changed. */
     left: z.string().optional(),
+    /** How its recording differs from the code of `head`; absent when it is current. */
+    older: z.string().optional(),
+    /** The PR head this section was written for, so a later push can say it is from before. */
+    head: z.string().optional(),
 }));
 const MB = 1024 * 1024;
 /** GitHub's free-plan video limit is 10 MB and its image limit 10 MB; the margin covers rounding. */
@@ -24,8 +28,6 @@ const IMAGE_CAP = 10 * MB;
 /** Two flows of seven steps each: both videos and every still. */
 const MAX_FILES = 16;
 const MAX_SHOTS = 4;
-/** How a reason for leaving a flow out opens when its capture ran other code than the PR ships. */
-export const RAN_OTHER_CODE = 'it ran different code than this PR ships';
 export const shortSha = (entry) => entry.sha256.slice(0, 12);
 const megabytes = (bytes) => (bytes / MB).toFixed(1);
 /** The flows behind `entries` (in order) that `why` rules out, each with its first reason. */
@@ -82,9 +84,12 @@ export function planMedia(entries, why, uiReason) {
     return { picks, notes, left };
 }
 /** A flow's captures come from one run, so its provenance is said once, above them. */
-function flowLine(entry) {
+function flowLine(entry, older, shipped) {
     const head = `HEAD \`${entry.sourceHead.slice(0, 12)}\`${entry.dirty ? ' + uncommitted changes' : ''}`;
-    return `**${entry.flow}** · ran the code this PR ships · ${head} · flow passed`;
+    const code = shipped
+        ? `the code this PR ships at \`${shipped.slice(0, 12)}\``
+        : 'the code this PR ships';
+    return `**${entry.flow}** · ${older ?? `ran ${code}`} · ${head} · flow passed`;
 }
 /** A still's file less the `<flow>.` prefix `devkit machine run` names it with. */
 const ownName = (entry) => entry.file.startsWith(`${entry.flow}.`) ? entry.file.slice(entry.flow.length + 1) : entry.file;
@@ -135,11 +140,13 @@ function altText(entry) {
  * image, or a file gh has yet to upload, is markdown image syntax gh can rewrite in place. */
 const mediaLine = (entry, ref) => entry.kind === 'video' && ATTACHMENT.test(ref) ? ref : `![${altText(entry)}](${ref})`;
 /** The section; `refs` maps a short sha to its uploaded URL, or to the local path gh will upload. */
-export function renderQaSection(plan, refs) {
+export function renderQaSection(plan, refs, head) {
     const shown = plan.picks.filter((entry) => refs.has(shortSha(entry)));
     // Picks arrive flow by flow, so a flow's line opens the run of its captures.
     const media = shown.flatMap((entry, at) => [
-        ...(at === 0 || shown[at - 1].flow !== entry.flow ? [flowLine(entry), ''] : []),
+        ...(at === 0 || shown[at - 1].flow !== entry.flow
+            ? [flowLine(entry, plan.older?.get(entry.flow), head), '']
+            : []),
         captureLine(entry),
         '',
         mediaLine(entry, refs.get(shortSha(entry)) ?? ''),
@@ -155,6 +162,8 @@ export function renderQaSection(plan, refs) {
                     step: step.number,
                     title: step.title,
                     claims: step.claims,
+                    older: plan.older?.get(entry.flow),
+                    head,
                 },
             ]
             : [];
@@ -165,7 +174,7 @@ export function renderQaSection(plan, refs) {
     ];
     return [
         QA_BEGIN,
-        ...details(qaSummary(shown), [
+        ...details(qaSummary(shown, plan.older), [
             ...media,
             ...plan.notes.map((note) => `- ${note}`),
             ...(plan.notes.length ? [''] : []),
@@ -182,10 +191,12 @@ export function taggedStills(body) {
     return tagged.map((still) => ({ ...still, url: urls.get(still.sha) ?? null }));
 }
 /** The section's collapsed line: what it attached, or that it attached nothing (its notes say why). */
-function qaSummary(shown) {
+function qaSummary(shown, older) {
     if (!shown.length)
         return '⚠️ <b>QA capture</b> · nothing attached';
-    const flows = new Set(shown.map((entry) => entry.flow)).size;
+    const flows = new Set(shown.map((entry) => entry.flow));
+    const past = [...flows].filter((flow) => older?.has(flow)).length;
+    const before = past ? ` · ${past} not of the code this PR ships` : '';
     const videos = shown.filter((entry) => entry.kind === 'video').length;
     const kinds = [
         ...(videos ? [counted(videos, 'video')] : []),
@@ -193,7 +204,7 @@ function qaSummary(shown) {
     ].join(' + ');
     const claims = [...new Set(shown.flatMap((entry) => stepOf(entry)?.claims ?? []))].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
     const shows = claims.length ? ` · shows ${claims.join(', ')}` : '';
-    return `🎬 <b>QA capture</b> · ${counted(flows, 'flow')} passed · ${kinds}${shows}`;
+    return `🎬 <b>QA capture</b> · ${counted(flows.size, 'flow')} passed${before} · ${kinds}${shows}`;
 }
 export const qaSectionOf = (body) => sectionOf('qa', body);
 /** Every uploaded capture in `body`, by short sha: the line after a sha cell is its media line. */

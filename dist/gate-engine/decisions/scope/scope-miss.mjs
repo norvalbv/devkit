@@ -2,7 +2,7 @@
 // Advisory only, never an exit code; two or more staged records are cross-cutting and stay silent.
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { resolveFromCwd, resolveGuardConfig, TEST_INFIX } from '../../config.mjs';
+import { resolveFromCwd, resolveGuardConfig, isTestPath } from '../../config.mjs';
 import { git, stagedFiles } from '../git-io.mjs';
 // Anything else could split the glob list, act as a glob, or break the pasted shell command.
 const SAFE_PATH_RE = /^[\w./@+-]+$/;
@@ -10,9 +10,6 @@ const SAFE_GLOB_RE = /^[\w./*@+-]+$/;
 /** The rescope that adds `added` to a Scope. It keeps `globs`, because a rescope REPLACES the Scope. */
 export function rescopeCommand(slug, globs, added, reason) {
     return `guard-decisions rescope ${slug} --scope "${[...globs, ...added].join(',')}" --reason "${reason}"`;
-}
-function isTestPath(file) {
-    return TEST_INFIX.test(file) || file.split('/').includes('__tests__');
 }
 /** The one record a commit stages, with its non-test source files; null for any other shape. */
 export function soleRecordChange(staged, decisionsRel) {

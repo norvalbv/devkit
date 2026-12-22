@@ -1,6 +1,8 @@
 // The test-file infix (`.test.` / `.spec.`) — constant, so it lives at module scope; the
 // extension set is what varies, and that's a plain suffix check (no dynamic RegExp needed).
 export const TEST_INFIX = /\.(test|spec)\./;
+/** A test file in any language: the infix, or a `__tests__` folder. */
+export const isTestPath = (file) => TEST_INFIX.test(file) || file.split('/').includes('__tests__');
 /** Any JavaScript or TypeScript file, whatever `sourceExtensions` a repository declares. */
 export const JS_TS_SOURCE_RE = /\.(?:[cm]?[jt]sx?)$/i;
 /**
